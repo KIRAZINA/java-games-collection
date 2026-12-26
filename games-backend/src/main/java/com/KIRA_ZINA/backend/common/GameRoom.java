@@ -85,6 +85,21 @@ public final class GameRoom {
         touch();
     }
 
+    /**
+     * Resets a settled room back to the lobby for a rematch. Called while
+     * holding the room monitor; readiness, winner and timing fields are
+     * cleared so the next match starts from a clean slate.
+     */
+    public synchronized void resetForRematch() {
+        this.phase = RoomPhase.LOBBY;
+        this.readyPlayers.clear();
+        this.winnerId = null;
+        this.winnerScore = 0;
+        this.gameStartTime = 0L;
+        this.readyCheckStartTime = 0L;
+        touch();
+    }
+
     public void touch() {
         this.lastActivity = Instant.now();
     }

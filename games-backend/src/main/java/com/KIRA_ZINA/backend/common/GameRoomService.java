@@ -420,8 +420,6 @@ public class GameRoomService {
     }
 
     private void tickRoomPhase(GameRoom room) {
-        if (room.getSettings().gameType() == GameType.BLACKJACK) return;
-
         long now = System.currentTimeMillis();
 
         if (room.getPhase() == GameRoom.RoomPhase.READY_CHECK) {
@@ -442,9 +440,6 @@ public class GameRoomService {
     }
 
     private long calculateTimeRemaining(GameRoom room) {
-        if (room.getSettings().gameType() == GameType.BLACKJACK) {
-            return -1;
-        }
         if (room.getPhase() == GameRoom.RoomPhase.READY_CHECK) {
             long elapsed = System.currentTimeMillis() - room.getReadyCheckStartTime();
             return Math.max(0, (READY_CHECK_DURATION_MS - elapsed) / 1000);
@@ -701,6 +696,35 @@ public class GameRoomService {
             playerTokens.computeIfAbsent(roomId, id -> new ConcurrentHashMap<>()).put(playerId, fresh);
             return fresh;
         }
+    }
+
+    /**
+     * Resets a settled multiplayer room back to the lobby so the same players
+     * can play again. Only players in the room may request a rematch; the
+     * caller has already authenticated the requester's token. Broadcasts
+     * PHASE_CHANGED after releasing the room lock.
+     */
+    public RoomStateResponse rematch(String roomId, String playerId) {
+        GameRoom room = rooms.get(roomId);
+        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        synchronized (room) {
+            if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            if (!room.hasPlayer(playerId)) {
+                throw new SecurityException("Only players in the room can request a rematch");
+            }
+            if (room.getPhase() != GameRoom.RoomPhase.GAME_OVER) {
+                throw new IllegalStateException("Room is not in GAME_OVER phase");
+            }
+            room.resetForRematch();
+            Map<String, String> sessions = roomPlayerSessions.get(roomId);
+            if (sessions != null) {
+                sessions.clear();
+            } else {
+                roomPlayerSessions.put(roomId, new ConcurrentHashMap<>());
+            }
+        }
+        publishRoomState(roomId, RoomEvent.PHASE_CHANGED);
+        return getRoomState(roomId);
     }
 
     public void verifyPlayerToken(String roomId, String playerId, String providedToken) {

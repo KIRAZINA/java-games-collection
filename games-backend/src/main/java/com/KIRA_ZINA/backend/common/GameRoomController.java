@@ -150,6 +150,19 @@ public class GameRoomController {
                 });
     }
 
+    @PostMapping("/{roomId}/rematch")
+    @ResponseStatus(HttpStatus.OK)
+    public RoomStateResponse rematch(
+            @PathVariable("roomId") String roomId,
+            @Valid @RequestBody RematchRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idKey,
+            @RequestHeader(value = "X-Player-Token", required = false) String playerToken) throws Exception {
+        roomService.verifyPlayerToken(roomId, request.playerId(), playerToken);
+        return idempotent.execute("rooms:rematch", roomId + ":" + request.playerId(), idKey,
+                RoomStateResponse.class,
+                () -> roomService.rematch(roomId, request.playerId()));
+    }
+
     public record CreateRoomRequest(
             @NotBlank(message = "must not be blank") String roomName,
             @NotNull(message = "must not be null") GameType gameType,
@@ -187,4 +200,8 @@ public class GameRoomController {
     ) {}
 
     public record ReadyResponse(String playerToken) {}
+
+    public record RematchRequest(
+            @NotBlank(message = "must not be blank") String playerId
+    ) {}
 }
