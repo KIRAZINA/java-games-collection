@@ -39,9 +39,12 @@ class ActuatorHardeningTest {
 
     @SuppressWarnings("unchecked")
     private static Map<Object, Object> cacheOf(RateLimitFilter filter) throws Exception {
-        Field f = RateLimitFilter.class.getDeclaredField("cache");
+        Field limiterField = RateLimitFilter.class.getDeclaredField("rateLimiter");
+        limiterField.setAccessible(true);
+        Object limiter = limiterField.get(filter);
+        Field f = limiter.getClass().getDeclaredField("cache");
         f.setAccessible(true);
-        return (Map<Object, Object>) f.get(filter);
+        return (Map<Object, Object>) f.get(limiter);
     }
 
     @Test

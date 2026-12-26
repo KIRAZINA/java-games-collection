@@ -238,10 +238,13 @@ public class IdempotencyAndHardeningTest {
     class Hardening {
 
         private Map<String, Object> cacheOf(RateLimitFilter filter) throws Exception {
-            Field f = RateLimitFilter.class.getDeclaredField("cache");
+            Field limiterField = RateLimitFilter.class.getDeclaredField("rateLimiter");
+            limiterField.setAccessible(true);
+            Object limiter = limiterField.get(filter);
+            Field f = limiter.getClass().getDeclaredField("cache");
             f.setAccessible(true);
             @SuppressWarnings("unchecked")
-            Map<String, Object> cache = (Map<String, Object>) f.get(filter);
+            Map<String, Object> cache = (Map<String, Object>) f.get(limiter);
             return cache;
         }
 
@@ -406,9 +409,12 @@ public class IdempotencyAndHardeningTest {
                 lastAccessed.setLong(entry, stale);
             }
 
-            Method evictOldestIdle = RateLimitFilter.class.getDeclaredMethod("evictOldestIdle");
+            Field limiterField = RateLimitFilter.class.getDeclaredField("rateLimiter");
+            limiterField.setAccessible(true);
+            Object limiter = limiterField.get(filter);
+            Method evictOldestIdle = limiter.getClass().getDeclaredMethod("evictOldestIdle");
             evictOldestIdle.setAccessible(true);
-            evictOldestIdle.invoke(filter);
+            evictOldestIdle.invoke(limiter);
 
             assertThat(cache)
                     .as("every entry idle past BUCKET_IDLE_MS must be evicted")
@@ -419,7 +425,7 @@ public class IdempotencyAndHardeningTest {
                 postThrough(filter, "10.2.0." + i, null);
             }
             assertThat(cache).hasSize(5);
-            evictOldestIdle.invoke(filter);
+            evictOldestIdle.invoke(limiter);
             assertThat(cache)
                     .as("fresh entries must NOT be evicted")
                     .hasSize(5);

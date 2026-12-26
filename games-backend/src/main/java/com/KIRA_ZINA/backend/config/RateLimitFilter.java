@@ -1,12 +1,10 @@
 package com.KIRA_ZINA.backend.config;
 
-import io.github.bucket4j.Bandwidth;
-import io.github.bucket4j.Bucket;
-import io.github.bucket4j.Refill;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
@@ -14,9 +12,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.time.Duration;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashSet;
+import java.util.Set;
 
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
@@ -26,20 +23,25 @@ public class RateLimitFilter extends OncePerRequestFilter {
      * DEFAULT only for games.rate-limit.max-cache-entries; the effective value is
      * the instance field maxCacheEntries (property-overridable, see constructor).
      */
-    private static final int MAX_CACHE_ENTRIES = 10_000;
+    private static final int MAX_CACHE_ENTRIES = InMemoryRateLimiter.DEFAULT_MAX_CACHE_ENTRIES;
     /**
      * DEFAULT only for games.rate-limit.bucket-idle-ms; the effective value is
      * the instance field bucketIdleMs (property-overridable, see constructor).
      */
-    private static final long BUCKET_IDLE_MS = 5 * 60 * 1000L; // 5 minutes
+    private static final long BUCKET_IDLE_MS = InMemoryRateLimiter.DEFAULT_BUCKET_IDLE_MS;
 
-    private final Map<String, BucketEntry> cache = new ConcurrentHashMap<>();
+    private final RateLimiter rateLimiter;
     private final Set<String> allowedOrigins = new HashSet<>();
     private final boolean trustXFF;
     private final int maxCacheEntries;
     private final long bucketIdleMs;
 
     public RateLimitFilter(Environment environment) {
+        this(environment, new InMemoryRateLimiter(environment));
+    }
+
+    @Autowired
+    public RateLimitFilter(Environment environment, RateLimiter rateLimiter) {
         // Step 6g F: shared with WebSocketConfig via CorsOrigins so the HTTP
         // CORS list (relaxed binding + localhost defaults) never drifts from
         // the WebSocket handshake allow-list.
@@ -51,21 +53,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 "games.rate-limit.max-cache-entries", Integer.class, MAX_CACHE_ENTRIES);
         this.bucketIdleMs = environment.getProperty(
                 "games.rate-limit.bucket-idle-ms", Long.class, BUCKET_IDLE_MS);
-    }
-
-    private static class BucketEntry {
-        final Bucket bucket;
-        long lastAccessed;
-        BucketEntry(Bucket bucket) {
-            this.bucket = bucket;
-            this.lastAccessed = System.currentTimeMillis();
-        }
-    }
-
-    private Bucket createNewBucket() {
-        Refill refill = Refill.intervally(30, Duration.ofSeconds(10));
-        Bandwidth limit = Bandwidth.classic(200, refill);
-        return Bucket.builder().addLimit(limit).build();
+        this.rateLimiter = rateLimiter != null ? rateLimiter : new InMemoryRateLimiter(environment);
     }
 
     @Override
@@ -111,17 +99,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
 
         String ip = resolveIP(request);
-        if (cache.size() >= maxCacheEntries) {
-            evictOldestIdle();
-        }
-
-        BucketEntry entry = cache.compute(ip, (k, v) -> {
-            if (v == null) return new BucketEntry(createNewBucket());
-            v.lastAccessed = System.currentTimeMillis();
-            return v;
-        });
-
-        if (entry.bucket.tryConsume(1)) {
+        if (rateLimiter.tryConsume(ip)) {
             filterChain.doFilter(request, response);
         } else {
             response.setStatus(429);
@@ -145,16 +123,5 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return request.getRemoteAddr();
         }
         return request.getRemoteAddr();
-    }
-
-    private void evictOldestIdle() {
-        long now = System.currentTimeMillis();
-        cache.entrySet().removeIf(e -> (now - e.getValue().lastAccessed) > bucketIdleMs);
-        if (cache.size() >= maxCacheEntries) {
-            // If still over capacity, evict oldest by access time
-            Optional<Map.Entry<String, BucketEntry>> oldest = cache.entrySet().stream()
-                    .min(Comparator.comparingLong(e -> e.getValue().lastAccessed));
-            oldest.ifPresent(e -> cache.remove(e.getKey()));
-        }
     }
 }

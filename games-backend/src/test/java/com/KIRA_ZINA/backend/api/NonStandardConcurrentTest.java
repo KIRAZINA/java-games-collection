@@ -87,9 +87,12 @@ public class NonStandardConcurrentTest {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> cacheOf(RateLimitFilter filter) throws Exception {
-        Field f = RateLimitFilter.class.getDeclaredField("cache");
+        Field limiterField = RateLimitFilter.class.getDeclaredField("rateLimiter");
+        limiterField.setAccessible(true);
+        Object limiter = limiterField.get(filter);
+        Field f = limiter.getClass().getDeclaredField("cache");
         f.setAccessible(true);
-        return (Map<String, Object>) f.get(filter);
+        return (Map<String, Object>) f.get(limiter);
     }
 
     @Nested
