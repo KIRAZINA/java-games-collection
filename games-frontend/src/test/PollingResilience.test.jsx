@@ -1,4 +1,4 @@
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Blackjack } from '../components/Blackjack.jsx';
 import { Minesweeper } from '../components/Minesweeper.jsx';
@@ -22,7 +22,13 @@ vi.mock('../api/api.js', () => ({
   },
 }));
 
+vi.mock('../hooks/useRoomSocket.js', async () => {
+  const mod = await import('./roomSocketMock.js');
+  return { useRoomSocket: mod.useRoomSocket };
+});
+
 import { blackjackApi, minesweeperApi, game2048Api, roomsApi } from '../api/api.js';
+import { roomSocketMock } from './roomSocketMock.js';
 
 const bettingState = {
   sessionId: 'bj-1', phase: 'BETTING', winner: 'NONE', difficulty: 'BASIC',
@@ -55,32 +61,24 @@ async function flushMicrotasks() {
   await act(async () => {});
 }
 
-async function advance(ms) {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
-}
-
-describe('Area 3 - polling cleanup and error resilience', () => {
+describe('Area 3 - WebSocket room updates and error resilience', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.useFakeTimers();
+    roomSocketMock.reset();
     blackjackApi.createSession.mockResolvedValue(bettingState);
     minesweeperApi.createSession.mockResolvedValue(minesweeperState);
     game2048Api.createSession.mockResolvedValue(g2048State);
     roomsApi.getRoomState.mockResolvedValue(playingState);
-    roomsApi.getRoomProgress.mockResolvedValue(playingState);
     roomsApi.registerSession.mockResolvedValue({});
   });
 
   afterEach(() => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  // ── Unmount cleanup ────────────────────────────────────────────────────────
+  // ── Unmount cleanup ────────────────────────────────────────────────
 
-  it('unmounting before the first poll resolves issues no further requests and warns nothing', async () => {
+  it('unmounting before the initial resync resolves issues no further requests and warns nothing', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     let resolvePoll;
     roomsApi.getRoomState.mockReturnValue(new Promise((res) => { resolvePoll = res; }));
@@ -90,120 +88,144 @@ describe('Area 3 - polling cleanup and error resilience', () => {
     );
     await flushMicrotasks();
 
-    await advance(1000);
-    // Step 6e B1: /state now fires once on mount AND once on the 1s tick -
-    // two in-flight (still-pending) requests before unmount.
-    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(2);
+    // One connect-time resync GET /state, no polling interval.
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
+    expect(roomsApi.getRoomProgress).not.toHaveBeenCalled();
 
     unmount();
     resolvePoll(playingState);
-    await advance(10000);
+    await flushMicrotasks();
 
-    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(2);
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
     expect(roomsApi.getRoomProgress).not.toHaveBeenCalled();
     expect(errSpy).not.toHaveBeenCalled();
     errSpy.mockRestore();
   });
 
-  // ── 404: room gone ─────────────────────────────────────────────────────────
+  // ── 404: room gone ─────────────────────────────────────────────────
 
-  it('Blackjack: state poll 404 shows "room no longer exists" and stops polling (no stuck spinner)', async () => {
+  it('Blackjack: resync 404 shows "room no longer exists" and stops resyncing (no stuck spinner)', async () => {
     const gone = errWithStatus(404, 'Room not found: r-1');
     roomsApi.getRoomState.mockRejectedValue(gone);
-    roomsApi.getRoomProgress.mockRejectedValue(gone);
 
     render(<Blackjack roomId="r-1" playerId="p-1" playerName="Pat" />);
     await flushMicrotasks();
 
-    await advance(1000);
-
     expect(screen.getByRole('alert')).toHaveTextContent(/room no longer exists/i);
     expect(screen.queryByText('Waiting for players')).not.toBeInTheDocument();
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
 
-    const callsAfterStop = roomsApi.getRoomState.mock.calls.length;
-    expect(callsAfterStop).toBeGreaterThan(0);
-
-    await advance(10000);
-    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(callsAfterStop);
-    expect(screen.queryByText('Waiting for players')).not.toBeInTheDocument();
+    await flushMicrotasks();
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
   });
 
-  it('Minesweeper: state poll 404 shows "room no longer exists" and stops polling', async () => {
+  it('Minesweeper: resync 404 shows "room no longer exists" and stops resyncing', async () => {
     const gone = errWithStatus(404, 'Room not found: r-2');
     roomsApi.getRoomState.mockRejectedValue(gone);
-    roomsApi.getRoomProgress.mockRejectedValue(gone);
 
     render(<Minesweeper roomId="r-2" playerId="p-1" playerName="Pat" />);
     await flushMicrotasks();
 
-    await advance(1000);
-
     expect(screen.getByRole('alert')).toHaveTextContent(/room no longer exists/i);
     expect(screen.queryByText('Waiting for players')).not.toBeInTheDocument();
-
-    const callsAfterStop = roomsApi.getRoomState.mock.calls.length;
-    await advance(10000);
-    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(callsAfterStop);
+    await flushMicrotasks();
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
   });
 
-  it('Game2048: state poll 404 shows "room no longer exists" and stops polling', async () => {
+  it('Game2048: resync 404 shows "room no longer exists" and stops resyncing', async () => {
     const gone = errWithStatus(404, 'Room not found: r-3');
     roomsApi.getRoomState.mockRejectedValue(gone);
-    roomsApi.getRoomProgress.mockRejectedValue(gone);
 
     render(<Game2048 roomId="r-3" playerId="p-1" playerName="Pat" />);
     await flushMicrotasks();
 
-    await advance(1000);
-
     expect(screen.getByRole('alert')).toHaveTextContent(/room no longer exists/i);
     expect(screen.queryByText('Waiting for players')).not.toBeInTheDocument();
-
-    const callsAfterStop = roomsApi.getRoomState.mock.calls.length;
-    await advance(10000);
-    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(callsAfterStop);
+    await flushMicrotasks();
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
   });
 
-  // ── 500: transient vs sustained ────────────────────────────────────────────
+  // ── transient errors ───────────────────────────────────────────────
 
-  it('a single 500 does NOT stop polling: the next tick still polls and no error shows', async () => {
-    roomsApi.getRoomState
-      .mockRejectedValueOnce(errWithStatus(500, 'boom'))
-      .mockResolvedValue(playingState);
+  it('a transient 500 resync failure does not tear down the live game', async () => {
+    roomsApi.getRoomState.mockRejectedValueOnce(errWithStatus(500, 'boom'));
 
     render(<Blackjack roomId="r-1" playerId="p-1" playerName="Pat" />);
-    await flushMicrotasks();
+    await waitFor(() => expect(screen.getByText('Waiting for players')).toBeInTheDocument());
 
-    // Step 6e B1: the initial fetch fires on mount and eats the single 500
-    // (tolerated); both 1s ticks after it succeed.
-    await advance(1000); // tick 1 → success
-    await advance(1000); // tick 2 → success
-
-    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(3);
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // The STOMP socket is independent of the failed resync GET; a subsequent
+    // live ROOM_STATE event still starts the game.
+    act(() => {
+      roomSocketMock.emitRoomState({ roomPhase: 'PLAYING', players: [] });
+    });
+    expect(screen.queryByText('Waiting for players')).not.toBeInTheDocument();
     expect(screen.getByText('BETTING')).toBeInTheDocument();
   });
 
-  it('repeated 500s exhaust the bounded retries, stop polling, and surface an error mid-game', async () => {
-    roomsApi.getRoomState
-      .mockResolvedValueOnce(playingState)
-      .mockRejectedValue(errWithStatus(500, 'boom'));
-    roomsApi.getRoomProgress.mockRejectedValue(errWithStatus(500, 'boom'));
-
+  it('auth loss surfaces an invalid-token message', async () => {
     render(<Blackjack roomId="r-1" playerId="p-1" playerName="Pat" />);
-    await flushMicrotasks();
+    await waitFor(() => expect(screen.getByText('BETTING')).toBeInTheDocument());
 
-    await advance(1000); // tick 1 → success → PLAYING (in game)
-    expect(screen.getByText('BETTING')).toBeInTheDocument();
+    act(() => {
+      roomSocketMock.emitAuthLost();
+    });
 
-    await advance(1000); // failure 1
-    await advance(1000); // failure 2
-    await advance(1000); // failure 3 → give up
+    expect(screen.getByRole('alert')).toHaveTextContent(/invalid or missing player token/i);
+  });
 
-    expect(screen.getByRole('alert')).toHaveTextContent(/lost connection/i);
+  // ── live STOMP updates replace polling ─────────────────────────────
 
-    const callsAtStop = roomsApi.getRoomState.mock.calls.length;
-    await advance(10000);
-    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(callsAtStop);
+  it('Minesweeper applies live ROOM_STATE events without polling', async () => {
+    roomsApi.getRoomState.mockResolvedValue({
+      roomPhase: 'LOBBY', timeRemaining: 0, players: [],
+    });
+
+    render(<Minesweeper roomId="r-live" playerId="p-1" playerName="Pat" />);
+    await waitFor(() => expect(screen.getByText('Waiting for players')).toBeInTheDocument());
+
+    act(() => {
+      roomSocketMock.emitRoomState({
+        roomPhase: 'PLAYING',
+        timeRemaining: 42,
+        players: [
+          {
+            playerId: 'p-2',
+            playerName: 'Opponent',
+            metrics: { score: 30, clearedFields: 5, boardsCleared: 1, gameOver: false, won: false, isLocked: false },
+          },
+        ],
+      });
+    });
+
+    expect(screen.queryByText('Waiting for players')).not.toBeInTheDocument();
+    expect(screen.getByText('0:42')).toBeInTheDocument();
+    expect(screen.getByText('Opponent')).toBeInTheDocument();
+    expect(screen.getByText('Score: 30')).toBeInTheDocument();
+    // No polling endpoints were touched after the single connect resync.
+    expect(roomsApi.getRoomState).toHaveBeenCalledTimes(1);
+    expect(roomsApi.getRoomProgress).not.toHaveBeenCalled();
+  });
+
+  it('shows connection status while the room socket is connecting or reconnecting', async () => {
+    render(<Blackjack roomId="r-1" playerId="p-1" playerName="Pat" />);
+    await waitFor(() => expect(screen.getByText('BETTING')).toBeInTheDocument());
+
+    act(() => {
+      roomSocketMock.setStatus('connecting');
+    });
+    expect(screen.getByText('Connecting…')).toBeInTheDocument();
+
+    act(() => {
+      roomSocketMock.setStatus('disconnected');
+    });
+    expect(screen.getByText('Reconnecting…')).toBeInTheDocument();
+
+    act(() => {
+      roomSocketMock.setStatus('connected');
+    });
+    expect(screen.queryByText('Reconnecting…')).not.toBeInTheDocument();
   });
 });

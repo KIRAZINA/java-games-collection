@@ -4,8 +4,10 @@
 //    jar if missing and waits for /actuator/health).
 // 2) frontend: npm run build unless SKIP_BUILD=1.
 // 3) dist: serve games-frontend/dist on the fixed test port 4179 (e2e/serve-dist.mjs)
-//    proxying /api to the backend; reused if a healthy instance already answers
-//    /__e2e-health for the same backend.
+//    proxying /api and /ws to the backend; reused if a healthy instance already
+//    answers /__e2e-health for the same backend.
+// The backend is started with the dist origin in GAMES_CORS_ALLOWED_ORIGINS so
+// the browser WebSocket handshake to /ws passes the shared CorsOrigins check.
 // Everything is recorded in a state file consumed by global-teardown; worker
 // processes inherit the E2E_* env vars set here.
 import { spawn, spawnSync } from 'node:child_process';
@@ -17,6 +19,7 @@ import os from 'node:os';
 const FRONTEND = process.cwd();
 const ROOT = path.resolve(FRONTEND, '..');
 const DIST_PORT = 4179;
+const DIST_ORIGIN = `http://127.0.0.1:${DIST_PORT}`;
 const STATE_FILE = path.join(os.tmpdir(), 'step6b-e2e-state.json');
 
 const log = (...a) => console.log('[global-setup]', ...a);
@@ -104,14 +107,24 @@ function killPid(pid) {
 export default async function globalSetup() {
 let backendPort;
 let backendOwned;
+const currentOrigins = (process.env.GAMES_CORS_ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+if (!currentOrigins.includes(DIST_ORIGIN)) currentOrigins.push(DIST_ORIGIN);
+const corsOrigins = currentOrigins.join(',');
+// Propagate to B4's backend restart (scripts/e2e/start_server.sh inherits env).
+process.env.GAMES_CORS_ALLOWED_ORIGINS = corsOrigins;
 if (await backendHealthy(8080)) {
   backendPort = 8080;
   backendOwned = false;
-  log('reusing already-running backend on 8080');
+  log('reusing already-running backend on 8080 (it must already allow ' + DIST_ORIGIN + ')');
 } else {
   backendPort = await freePort();
   log(`starting backend on random port ${backendPort}`);
-  const r = sh(`PORT=${backendPort} bash scripts/e2e/start_server.sh`);
+  const r = sh(`PORT=${backendPort} bash scripts/e2e/start_server.sh`, {
+    GAMES_CORS_ALLOWED_ORIGINS: corsOrigins,
+  });
   process.stdout.write(r.stdout || '');
   if (r.status !== 0) {
     process.stderr.write(r.stderr || '');

@@ -2,8 +2,10 @@
 // Serves games-frontend/dist on a fixed port and forwards /api/* to the
 // backend so the app runs same-origin (API_BASE is '' -> relative URLs,
 // no CORS involved). A dead backend produces 502 (never 404) so the app's
-// poll-error logic treats it as a failed poll, not a missing room.
+// resync error handling treats it as a transient failure, not a missing room.
+// WebSocket upgrades on /ws are tunnelled to the backend STOMP endpoint.
 import http from 'node:http';
+import net from 'node:net';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -94,6 +96,33 @@ const server = http.createServer((req, res) => {
   serveStatic(req, res);
 });
 
+function proxyWsUpgrade(req, socket, head) {
+  if (!req.url || !req.url.startsWith('/ws')) {
+    socket.destroy();
+    return;
+  }
+  const target = new URL(BACKEND);
+  const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80));
+  const upstream = net.connect(port, target.hostname, () => {
+    const headers = { ...req.headers, host: target.host };
+    const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
+    for (const [key, value] of Object.entries(headers)) {
+      if (Array.isArray(value)) value.forEach((v) => lines.push(`${key}: ${v}`));
+      else if (value !== undefined) lines.push(`${key}: ${value}`);
+    }
+    upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
+    if (head && head.length) upstream.write(head);
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+  });
+  upstream.on('error', () => socket.destroy());
+  socket.on('error', () => upstream.destroy());
+  socket.on('close', () => upstream.destroy());
+  upstream.on('close', () => socket.destroy());
+}
+
+server.on('upgrade', proxyWsUpgrade);
+
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[serve-dist] http://127.0.0.1:${PORT} -> dist=${DIST} api=${BACKEND}`);
+  console.log(`[serve-dist] http://127.0.0.1:${PORT} -> dist=${DIST} api=${BACKEND} ws=${BACKEND}/ws`);
 });

@@ -47,7 +47,7 @@ export function extractRoomIdFromPath(path) {
   return match[1];
 }
 
-function tokenForPath(path) {
+export function tokenForPath(path) {
   const roomId = extractRoomIdFromPath(path);
   if (!roomId) return undefined;
 

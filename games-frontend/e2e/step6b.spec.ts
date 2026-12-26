@@ -1,9 +1,9 @@
 // STEP 6b Part B - real-browser Playwright scenarios B1-B6 (docs/step-specs/STEP_6b.md).
 //
 // Infrastructure: globalSetup starts/reuses the backend, builds the frontend
-// and serves dist on the fixed test port 4179 with an /api proxy; one worker,
-// no parallelism (shared backend, B4 restarts it). No fixed sleeps anywhere:
-// waitForSelector/expect polling only.
+// and serves dist on the fixed test port 4179 with /api and /ws proxies; one
+// worker, no parallelism (shared backend, B4 restarts it). No fixed sleeps
+// anywhere: waitForSelector/expect polling only.
 //
 // Step 6b.2 (G1): a room with a ready step now waits in RoomLobby's ready
 // overlay until it reaches PLAYING instead of opening the game component's
@@ -161,7 +161,7 @@ test('B2 - two-player Minesweeper room, real browsers (two pages)', async ({ bro
   await pageB.locator('#ms-cell-0-0').click({ button: 'right' });
 
   // Assert: both pages see the same score / phase in the room progress panel
-  // within 5s (polling works in real browsers)
+  // within 5s (live STOMP ROOM_STATE updates work in real browsers)
   const ownStrip = (p: Page) => p.locator('div.status-strip:not(.opponent-strip)');
   const scoreOf = (txt: string | null) => Number(/Score:\s*(\d+)/.exec(txt ?? '')?.[1] ?? NaN);
   await expect
@@ -305,8 +305,8 @@ test('B3 - two-player 2048 room settles to GAME_OVER after the 8s time limit', a
   await ctxB.close();
 });
 
-test('B4 - backend restart mid-game surfaces the poll error UI', async ({ browser }) => {
-  test.setTimeout(60_000);
+test('B4 - backend restart mid-game surfaces reconnecting status, then room-gone', async ({ browser }) => {
+  test.setTimeout(90_000);
   const page = await (await browser.newContext()).newPage();
   acceptPrompt(page, `player-a-${RUN}`);
   await page.goto('/');
@@ -326,24 +326,27 @@ test('B4 - backend restart mid-game surfaces the poll error UI', async ({ browse
   expect(pid, 'backend pid for taskkill //F').toMatch(/^\d+$/);
   sh(`taskkill //F //PID ${pid}`);
 
-  // Assert within 10s of the kill: the poll error UI (3 failed polls latch it -
-  // waiting for it BEFORE restarting guarantees the 404 "room no longer exists"
-  // path cannot race the connection-refused path)
-  const pollError = page
-    .getByRole('alert')
-    .filter({ hasText: 'Lost connection to the room. Please exit and try again.' });
-  await expect(pollError).toBeVisible({ timeout: 10000 });
+  // Assert within 10s of the kill: the WebSocket drop flips the connection
+  // status chip to "Reconnecting…" while the game stays mounted. Waiting for
+  // it BEFORE restarting guarantees the 404 room-gone path cannot race the
+  // connection-refused path.
+  await expect(page.getByText('Reconnecting…')).toBeVisible({ timeout: 10000 });
   const exitRoom = page.getByRole('button', { name: 'Exit Room' });
   await expect(exitRoom).toBeVisible({ timeout: 10000 });
 
-  // Start it again on the SAME port with a fresh game state
+  // Start it again on the SAME port with a fresh game state (the in-memory
+  // room is gone). The reconnect loop retries the STOMP CONNECT with the
+  // stored token; once the backend is reachable again, the resync GET /state
+  // returns 404 and the game surfaces the room-gone error instead of spinning.
   const restarted = sh(`PORT=${port} bash scripts/e2e/start_server.sh`);
   process.stdout.write(restarted);
   const health = await page.request.get(`http://127.0.0.1:${port}/actuator/health`);
   expect(health.status(), 'backend health after restart').toBe(200);
 
-  // The poll error UI and Exit Room button remain observable after the restart
-  await expect(pollError).toBeVisible({ timeout: 5000 });
+  const roomGone = page
+    .getByRole('alert')
+    .filter({ hasText: 'Room no longer exists' });
+  await expect(roomGone).toBeVisible({ timeout: 20000 });
   await expect(exitRoom).toBeVisible({ timeout: 5000 });
 });
 
@@ -372,19 +375,22 @@ test('B5 - token loss (sessionStorage cleared) returns the player to the room li
   await page.evaluate(() => sessionStorage.clear());
   expect(await page.evaluate(() => sessionStorage.getItem('roomTokens'))).toBeNull();
 
-  // F3: the in-memory cache is reconciled against sessionStorage on the request
-  // path, so the next room request carries no X-Player-Token at all (a same-tab
-  // clear fires no `storage` event, so a listener alone could not do this).
-  const nextPoll = page.waitForResponse((r) => r.url().includes('/state'), { timeout: 5000 });
-  const resp = await nextPoll;
-  expect(resp.status()).toBe(200);
-  expect(resp.request().headers()['x-player-token']).toBeFalsy();
-
   // Click "I'm Ready!" -> server 403 -> notice "Please rejoin the room." ->
   // back to the room list (spec steps)
   const ready = page.getByRole('button', { name: "I'm Ready!" });
   await expect(ready).toBeVisible({ timeout: 15000 });
+
+  // F3: the in-memory cache is reconciled against sessionStorage on the request
+  // path, so the next room request carries no X-Player-Token at all (a same-tab
+  // clear fires no `storage` event, so a listener alone could not do this).
+  const readyResponse = page.waitForResponse(
+    (r) => r.url().includes('/ready') && r.request().method() === 'POST',
+    { timeout: 5000 }
+  );
   await ready.click();
+  const resp = await readyResponse;
+  expect(resp.status()).toBe(403);
+  expect(resp.request().headers()['x-player-token']).toBeFalsy();
   await expect(page.getByText('Please rejoin the room.')).toBeVisible({ timeout: 5000 });
   await expect(page.getByRole('button', { name: 'Join' })).toBeVisible({ timeout: 5000 });
 });
@@ -522,7 +528,8 @@ test('B7 - two-player Blackjack: opponent panel shows cards, hides the dealer ho
   await expect(bDealerRow.locator('.playing-card--compact')).toHaveCount(1, { timeout: 15000 });
 
   // B commits: stand -> B's round settles -> the dealer hand fully reveals in
-  // A's next /state poll (the dealer row grows from 1 card to the full hand).
+  // A's next live ROOM_STATE broadcast (the dealer row grows from 1 card to
+  // the full hand).
   await pageB.locator('#bj-stand').click();
   await expect.poll(
     async () => bDealerRow.locator('.playing-card--compact').count(),

@@ -1,3 +1,8 @@
+vi.mock('../hooks/useRoomSocket.js', async () => {
+  const mod = await import('./roomSocketMock.js');
+  return { useRoomSocket: mod.useRoomSocket };
+});
+
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';

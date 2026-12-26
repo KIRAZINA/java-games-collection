@@ -193,6 +193,29 @@ select {
   max-width: 720px;
 }
 
+.ws-connection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ws-connection-status::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning, #f0ad4e);
+  animation: ws-status-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes ws-status-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
 .game-header {
   display: flex;
   align-items: center;

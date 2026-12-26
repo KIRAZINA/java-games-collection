@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHeader } from './Blackjack.jsx';
 import { game2048Api, roomsApi } from '../api/api.js';
+import { useRoomSocket } from '../hooks/useRoomSocket.js';
+import { ConnectionStatus } from './ConnectionStatus.jsx';
 import { roomWinnerLabel } from './roomWinner.js';
 
 const TILE_COLORS = {
@@ -24,8 +26,6 @@ function formatTime(seconds) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-const MAX_POLL_FAILURES = 3;
-
 export function Game2048({ roomId, playerId, playerName, onExit }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState('');
@@ -41,7 +41,6 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
   const prevOpponentsRef = useRef([]);
   const prevScoreRef = useRef(0);
   const moveRef = useRef(null);
-  const pollFailuresRef = useRef(0);
 
   const createSession = useCallback(async () => {
     setBusy(true);
@@ -68,92 +67,66 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
     roomsApi.registerSession(roomId, playerId, state.sessionId).catch(() => {});
   }, [state, roomId, playerId]);
 
-  useEffect(() => {
-    if (!roomId) return;
-
-    let cancelled = false;
-    let stopped = false;
-    let stateInterval;
-    let progressInterval;
-    pollFailuresRef.current = 0;
+  const handleRoomState = useCallback((roomState) => {
+    if (!roomState) return;
     setPollError('');
+    setRoomPhase(roomState.roomPhase);
+    setWinnerLabel(roomWinnerLabel(roomState));
+    if (roomState.roomPhase === 'PLAYING') {
+      setTimeRemaining(roomState.timeRemaining);
+    }
 
-    const stopPolling = () => {
-      stopped = true;
-      clearInterval(stateInterval);
-      clearInterval(progressInterval);
-    };
+    const others = (roomState.players ?? [])
+      .filter((p) => p.playerId !== playerId)
+      .map((p) => ({
+        playerId: p.playerId,
+        playerName: p.playerName,
+        score: p.metrics?.score ?? 0,
+        gameOver: p.metrics?.gameOver ?? false,
+        moved: p.metrics?.moved ?? false,
+        movesMade: p.metrics?.movesMade ?? 0,
+        iceBlockCount: p.metrics?.iceBlockCount ?? 0,
+      }));
+    setOpponents(others);
 
-    const onPollFailure = (err) => {
-      if (cancelled || stopped) return;
-      if (err?.status === 404) {
-        setPollError('Room no longer exists. It may have been closed or deleted.');
-        stopPolling();
-        return;
+    const prev = prevOpponentsRef.current;
+    for (const opp of others) {
+      const prevOpp = prev.find((p) => p.playerId === opp.playerId);
+      if (opp.gameOver && (!prevOpp || !prevOpp.gameOver)) {
+        setOpponentAlert(`${opp.playerName} is out! (Score: ${opp.score})`);
+        setTimeout(() => setOpponentAlert(''), 5000);
       }
-      pollFailuresRef.current += 1;
-      if (pollFailuresRef.current >= MAX_POLL_FAILURES) {
-        setPollError('Lost connection to the room. Please exit and try again.');
-        stopPolling();
+      if (!opp.gameOver && prevOpp && opp.score > prevOpp.score && opp.score > 0) {
+        setOpponentAlert(`${opp.playerName} scored ${opp.score - (prevOpp.score || 0)} more!`);
+        setTimeout(() => setOpponentAlert(''), 3000);
       }
-    };
+    }
+    prevOpponentsRef.current = others;
+  }, [playerId]);
 
-    const pollState = async () => {
-      try {
-        const roomState = await roomsApi.getRoomState(roomId);
-        if (cancelled || stopped) return;
-        pollFailuresRef.current = 0;
-        setRoomPhase(roomState.roomPhase);
-        setWinnerLabel(roomWinnerLabel(roomState));
-        if (roomState.roomPhase === 'PLAYING') {
-          setTimeRemaining(roomState.timeRemaining);
-        }
-      } catch (err) {
-        onPollFailure(err);
-      }
-    };
+  const handleRoomError = useCallback((err) => {
+    if (err?.status === 404) {
+      setPollError('Room no longer exists. It may have been closed or deleted.');
+    }
+    // Transient resync failures are retried by the socket's automatic
+    // reconnect/resync cycle; the connection status chip surfaces them.
+  }, []);
 
-    // Step 6e B1: fire the first /state on mount so the room phase (and the
-    // countdown for timed games) populate on the first frame instead of
-    // waiting up to 1000ms.
-    pollState();
-    stateInterval = setInterval(pollState, 1000);
+  const { status: connectionStatus } = useRoomSocket(roomId, playerId, {
+    onRoomState: handleRoomState,
+    onError: handleRoomError,
+    onAuthLost: () => setPollError('Invalid or missing player token. Please rejoin the room.'),
+  });
 
-    progressInterval = setInterval(async () => {
-      try {
-        const progress = await roomsApi.getRoomProgress(roomId);
-        if (cancelled || stopped) return;
-        pollFailuresRef.current = 0;
-        setTimeRemaining(progress.timeRemaining);
-        if (progress.roomPhase) setRoomPhase(progress.roomPhase);
-
-        const others = (progress.players ?? []).filter((p) => p.playerId !== playerId);
-        setOpponents(others);
-
-        const prev = prevOpponentsRef.current;
-        for (const opp of others) {
-          const prevOpp = prev.find((p) => p.playerId === opp.playerId);
-          if (opp.gameOver && (!prevOpp || !prevOpp.gameOver)) {
-            setOpponentAlert(`${opp.playerName} is out! (Score: ${opp.score})`);
-            setTimeout(() => setOpponentAlert(''), 5000);
-          }
-          if (!opp.gameOver && prevOpp && opp.score > prevOpp.score && opp.score > 0) {
-            setOpponentAlert(`${opp.playerName} scored ${opp.score - (prevOpp.score || 0)} more!`);
-            setTimeout(() => setOpponentAlert(''), 3000);
-          }
-        }
-        prevOpponentsRef.current = others;
-      } catch (err) {
-        onPollFailure(err);
-      }
-    }, 2000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(stateInterval);
-      clearInterval(progressInterval);
-    };
-  }, [roomId, playerId]);
+  // Keep the visible countdown ticking between server events. Room state
+  // events resynchronise the authoritative value on every move/phase change.
+  useEffect(() => {
+    if (roomPhase !== 'PLAYING' || !roomId) return undefined;
+    const timer = setInterval(() => {
+      setTimeRemaining((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [roomPhase, roomId]);
 
   const move = useCallback(
     async (direction) => {
@@ -227,6 +200,7 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
       <div className="game-layout compact-game">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <GameHeader title="2048" meta="Waiting..." />
+          <ConnectionStatus status={connectionStatus} />
         </div>
         <div className="ready-check-overlay">
           <div className="ready-check-card">
@@ -243,6 +217,7 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
     <div className="game-layout compact-game">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <GameHeader title="2048" meta={!state ? 'Loading' : (state.gameOver ? 'No moves left' : 'In progress')} />
+        <ConnectionStatus status={connectionStatus} />
         {onExit && (
           <button onClick={onExit} style={{ minHeight: 36, padding: '0 12px' }}>Exit Room</button>
         )}

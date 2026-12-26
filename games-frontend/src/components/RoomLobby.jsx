@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { roomsApi, setRoomToken, clearRoomToken, getRoomToken } from '../api/api.js';
+import { useRoomSocket } from '../hooks/useRoomSocket.js';
 import { GameHeader } from './Blackjack.jsx';
+import { ConnectionStatus } from './ConnectionStatus.jsx';
 
 const GAME_LABELS = {
   blackjack: 'Blackjack',
@@ -227,16 +229,12 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
   const [roomPhase, setRoomPhase] = useState(null);
   const [timeRemaining, setTimeRemaining] = useState(0);
   const [readySent, setReadySent] = useState(false);
-  const pollRef = useRef(null);
-  // Step 6e B1: lets markReady() trigger one immediate /state fetch so the
-  // overlay advances straight to the countdown / handoff without waiting for
-  // the next 500ms tick.
-  const pollNowRef = useRef(null);
   // G1 (step 6b.2): this lobby owns the room membership from create/join until
   // the room reaches PLAYING - which is why it, and not App, has to leave the
   // room when the player walks out (three cases on the effect below).
   // handedOffRef marks the moment the game takes over.
   const handedOffRef = useRef(false);
+  const enteredRoomRef = useRef(null);
 
   // Three cases decide whether this leave runs - do not "simplify" it away:
   //   1. handed off to the game (handedOffRef) -> the game owns the room from
@@ -262,6 +260,10 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
     setActiveRoomId(null);
   }, [gameKey]);
 
+  useEffect(() => {
+    enteredRoomRef.current = null;
+  }, [activeRoomId]);
+
   const fetchRooms = useCallback(async () => {
     try {
       const gameType = GAME_TYPE_MAP[gameKey];
@@ -279,58 +281,37 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
     return () => clearInterval(interval);
   }, [fetchRooms]);
 
-  useEffect(() => {
-    if (!activeRoomId) {
-      pollNowRef.current = null;
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
-      return;
+  const handleRoomState = useCallback((st) => {
+    if (!st) return;
+    setRoomPhase(st.roomPhase);
+    if (st.roomPhase === 'READY_CHECK') {
+      setTimeRemaining(st.timeRemaining);
     }
-
-    let settled = false;
-    const pollNow = async () => {
-      if (settled) return;
-      try {
-        const st = await roomsApi.getRoomState(activeRoomId);
-        setRoomPhase(st.roomPhase);
-
-        if (st.roomPhase === 'READY_CHECK') {
-          setTimeRemaining(st.timeRemaining);
-        }
-
-        if (st.roomPhase === 'PLAYING' || st.roomPhase === 'GAME_OVER') {
-          settled = true;
-          if (pollRef.current) {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
-          }
-          handedOffRef.current = true;
-          onEnterGame(activeRoomId, gameKey);
-        }
-      } catch {
-        settled = true;
-        if (pollRef.current) {
-          clearInterval(pollRef.current);
-          pollRef.current = null;
-        }
-        setActiveRoomId(null);
-      }
-    };
-
-    pollNowRef.current = pollNow;
-    // Step 6e B1: poll immediately so the ready overlay renders its content on
-    // the first frame instead of staying blank until the first 500ms tick.
-    pollNow();
-    pollRef.current = setInterval(pollNow, 500);
-
-    return () => {
-      pollNowRef.current = null;
-      if (pollRef.current) clearInterval(pollRef.current);
-      pollRef.current = null;
-    };
+    if (st.roomPhase === 'PLAYING' || st.roomPhase === 'GAME_OVER') {
+      if (enteredRoomRef.current === activeRoomId) return;
+      enteredRoomRef.current = activeRoomId;
+      handedOffRef.current = true;
+      onEnterGame(activeRoomId, gameKey);
+    }
   }, [activeRoomId, gameKey, onEnterGame]);
+
+  const handleRoomError = useCallback((err) => {
+    if (err?.status === 404) {
+      setActiveRoomId(null);
+    }
+    // Transient resync failures are retried by the socket's automatic
+    // reconnect/resync cycle; the connection status chip surfaces them.
+  }, []);
+
+  const { status: connectionStatus, resync } = useRoomSocket(activeRoomId, playerId, {
+    onRoomState: handleRoomState,
+    onError: handleRoomError,
+    onAuthLost: () => {
+      clearRoomToken(activeRoomId);
+      setActiveRoomId(null);
+      onAuthLost?.('Invalid or missing player token. Please rejoin the room.');
+    },
+  });
 
   async function handleCreateRoom(roomName, gameType, gameSettings, password) {
     setBusy(true);
@@ -435,7 +416,10 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
   if (activeRoomId) {
     return (
       <div className="game-layout">
-        <GameHeader title={`${GAME_LABELS[gameKey]} Lobby`} meta="Starting..." />
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <GameHeader title={`${GAME_LABELS[gameKey]} Lobby`} meta="Starting..." />
+          <ConnectionStatus status={connectionStatus} />
+        </div>
         <ReadyCheckOverlay
           roomId={activeRoomId}
           playerId={playerId}
@@ -443,9 +427,10 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
           timeRemaining={timeRemaining}
           onReadySent={() => {
             setReadySent(true);
-            // Step 6e B1: hit /state once more so the countdown / handoff shows
-            // immediately after readying, not on the next 500ms tick.
-            pollNowRef.current?.();
+            // Token rotation just happened in markReady; trigger one immediate
+            // /state resync so the countdown / handoff does not wait for the
+            // next room event.
+            resync();
           }}
           onAuthError={handleReadyAuthError}
         />

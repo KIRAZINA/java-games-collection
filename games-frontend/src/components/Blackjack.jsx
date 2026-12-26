@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { blackjackApi, roomsApi } from '../api/api.js';
+import { useRoomSocket } from '../hooks/useRoomSocket.js';
+import { ConnectionStatus } from './ConnectionStatus.jsx';
 
 export function GameHeader({ title, meta }) {
   return (
@@ -92,8 +94,6 @@ function OpponentPanel({ opp }) {
   );
 }
 
-const MAX_POLL_FAILURES = 3;
-
 export function Blackjack({ roomId, playerId, playerName, onExit }) {
   const [state, setState] = useState(null);
   const [difficulty, setDifficulty] = useState('BASIC');
@@ -108,7 +108,6 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
   const registeredRef = useRef(false);
   const intervalRef = useRef(null);
   const prevBalanceRef = useRef(null);
-  const pollFailuresRef = useRef(0);
 
   const run = useCallback(async (action) => {
     setBusy(true);
@@ -137,87 +136,40 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
     roomsApi.registerSession(roomId, playerId, state.sessionId).catch(() => {});
   }, [state, roomId, playerId]);
 
-  useEffect(() => {
-    if (!roomId) return;
-
-    let cancelled = false;
-    let stopped = false;
-    let stateInterval;
-    let progressInterval;
-    pollFailuresRef.current = 0;
+  const handleRoomState = useCallback((roomState) => {
+    if (!roomState) return;
     setPollError('');
+    if (roomState.roomPhase) setRoomPhase(roomState.roomPhase);
+    // Opponents and their live card data come from the room state payload's
+    // players[] (including the `blackjack` projection). Delivered by STOMP
+    // events and the side-effect-free resync GET on (re)connect.
+    const others = (roomState.players ?? [])
+      .filter((p) => p.playerId !== playerId)
+      .map((p) => ({
+        playerId: p.playerId,
+        playerName: p.playerName,
+        balance: p.metrics?.balance,
+        phase: p.metrics?.phase,
+        currentBet: p.metrics?.currentBet,
+        blackjack: p.blackjack ?? null,
+      }))
+      .sort((a, b) => String(a.playerId).localeCompare(String(b.playerId)));
+    setOpponents(others);
+  }, [playerId]);
 
-    const stopPolling = () => {
-      stopped = true;
-      clearInterval(stateInterval);
-      clearInterval(progressInterval);
-    };
+  const handleRoomError = useCallback((err) => {
+    if (err?.status === 404) {
+      setPollError('Room no longer exists. It may have been closed or deleted.');
+    }
+    // Transient resync failures are retried by the socket's automatic
+    // reconnect/resync cycle; the connection status chip surfaces them.
+  }, []);
 
-    const onPollFailure = (err) => {
-      if (cancelled || stopped) return;
-      if (err?.status === 404) {
-        setPollError('Room no longer exists. It may have been closed or deleted.');
-        stopPolling();
-        return;
-      }
-      pollFailuresRef.current += 1;
-      if (pollFailuresRef.current >= MAX_POLL_FAILURES) {
-        setPollError('Lost connection to the room. Please exit and try again.');
-        stopPolling();
-      }
-    };
-
-    const pollState = async () => {
-      try {
-        const roomState = await roomsApi.getRoomState(roomId);
-        if (cancelled || stopped) return;
-        pollFailuresRef.current = 0;
-        setRoomPhase(roomState.roomPhase);
-        // Opponents and their live card data come from /state's players[]
-        // (Step 6e adds the `blackjack` projection here). Sourced on the 1s
-        // state poll; progress no longer owns the opponent list, so the cards
-        // never get clobbered by a progress payload that carries no cards.
-        const others = (roomState.players ?? [])
-          .filter((p) => p.playerId !== playerId)
-          .map((p) => ({
-            playerId: p.playerId,
-            playerName: p.playerName,
-            balance: p.metrics?.balance,
-            phase: p.metrics?.phase,
-            currentBet: p.metrics?.currentBet,
-            blackjack: p.blackjack ?? null,
-          }))
-          .sort((a, b) => String(a.playerId).localeCompare(String(b.playerId)));
-        setOpponents(others);
-      } catch (err) {
-        onPollFailure(err);
-      }
-    };
-
-    // B1: fire the first /state on mount so the room phase (and opponent
-    // cards) populate on the first frame instead of waiting up to 1000ms.
-    pollState();
-    stateInterval = setInterval(pollState, 1000);
-
-    progressInterval = setInterval(async () => {
-      try {
-        const progress = await roomsApi.getRoomProgress(roomId);
-        if (cancelled || stopped) return;
-        pollFailuresRef.current = 0;
-        // Opponents are owned by the /state poll (pollState) so the Step 6e
-        // card projection is present; progress only refreshes the room phase.
-        if (progress.roomPhase) setRoomPhase(progress.roomPhase);
-      } catch (err) {
-        onPollFailure(err);
-      }
-    }, 2000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(stateInterval);
-      clearInterval(progressInterval);
-    };
-  }, [roomId, playerId]);
+  const { status: connectionStatus } = useRoomSocket(roomId, playerId, {
+    onRoomState: handleRoomState,
+    onError: handleRoomError,
+    onAuthLost: () => setPollError('Invalid or missing player token. Please rejoin the room.'),
+  });
 
   // ─── Balance Flash Animation ──────────────────────────────────────────
 
@@ -312,6 +264,7 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
       <div className="game-layout">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <GameHeader title="Blackjack" meta="Waiting..." />
+          <ConnectionStatus status={connectionStatus} />
         </div>
         <div className="ready-check-overlay">
           <div className="ready-check-card">
@@ -328,6 +281,7 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
     <div className="game-layout">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <GameHeader title="Blackjack" meta={state?.phase ?? 'Loading'} />
+        <ConnectionStatus status={connectionStatus} />
         {onExit && (
           <button onClick={onExit} style={{ minHeight: 36, padding: '0 12px' }}>Exit Room</button>
         )}
