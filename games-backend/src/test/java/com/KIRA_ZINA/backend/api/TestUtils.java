@@ -29,10 +29,12 @@ public final class TestUtils {
         java.util.Map<?, ?> rps = (java.util.Map<?, ?>) rpsField.get(service);
         rps.clear();
 
-        java.lang.reflect.Field tokensField = GameRoomService.class.getDeclaredField("playerTokens");
+        java.lang.reflect.Field tokensField = GameRoomService.class.getDeclaredField("playerTokenStore");
         tokensField.setAccessible(true);
-        java.util.Map<?, ?> tokens = (java.util.Map<?, ?>) tokensField.get(service);
-        tokens.clear();
+        Object tokenStore = tokensField.get(service);
+        if (tokenStore instanceof com.KIRA_ZINA.backend.common.store.InMemoryPlayerTokenStore inMem) {
+            inMem.clear();
+        }
     }
 
     public static void resetBlackjackSessions(BlackjackSessionService service) throws Exception {

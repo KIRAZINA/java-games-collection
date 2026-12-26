@@ -9,6 +9,8 @@ import com.KIRA_ZINA.backend.minesweeper.service.MinesweeperSessionService;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.Game2048Session;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.Game2048State;
 import com.KIRA_ZINA.backend.twentyfortyeight.service.Game2048SessionService;
+import com.KIRA_ZINA.backend.common.store.InMemoryPlayerTokenStore;
+import com.KIRA_ZINA.backend.common.store.PlayerTokenStore;
 import com.KIRA_ZINA.backend.common.ws.RoomEvent;
 import com.KIRA_ZINA.backend.common.ws.RoomEventPublisher;
 
@@ -46,7 +48,7 @@ public class GameRoomService {
     private final Map<String, GameRoom> rooms = new ConcurrentHashMap<>();
     private final Map<String, String> playerToRoom = new ConcurrentHashMap<>();
     private final Map<String, Map<String, String>> roomPlayerSessions = new ConcurrentHashMap<>();
-    private final Map<String, Map<String, String>> playerTokens = new ConcurrentHashMap<>();
+    private final PlayerTokenStore playerTokenStore;
 
     private final BlackjackSessionService blackjackSessionService;
     private final MinesweeperSessionService minesweeperSessionService;
@@ -57,20 +59,32 @@ public class GameRoomService {
                            MinesweeperSessionService minesweeperSessionService,
                            Game2048SessionService game2048SessionService) {
         this(blackjackSessionService, minesweeperSessionService, game2048SessionService,
-                RoomEventPublisher.noOp());
+                RoomEventPublisher.noOp(), new InMemoryPlayerTokenStore());
+    }
+
+    public GameRoomService(BlackjackSessionService blackjackSessionService,
+                           MinesweeperSessionService minesweeperSessionService,
+                           Game2048SessionService game2048SessionService,
+                           RoomEventPublisher roomEventPublisher) {
+        this(blackjackSessionService, minesweeperSessionService, game2048SessionService,
+                roomEventPublisher, new InMemoryPlayerTokenStore());
     }
 
     @Autowired
     public GameRoomService(BlackjackSessionService blackjackSessionService,
                            MinesweeperSessionService minesweeperSessionService,
                            Game2048SessionService game2048SessionService,
-                           RoomEventPublisher roomEventPublisher) {
+                           RoomEventPublisher roomEventPublisher,
+                           PlayerTokenStore playerTokenStore) {
         this.blackjackSessionService = blackjackSessionService;
         this.minesweeperSessionService = minesweeperSessionService;
         this.game2048SessionService = game2048SessionService;
         this.roomEventPublisher = roomEventPublisher != null
                 ? roomEventPublisher
                 : RoomEventPublisher.noOp();
+        this.playerTokenStore = playerTokenStore != null
+                ? playerTokenStore
+                : new InMemoryPlayerTokenStore();
     }
 
     private void publishRoomState(String roomId, String type) {
@@ -124,7 +138,7 @@ public class GameRoomService {
                 rooms.remove(roomId);
                 roomPlayerSessions.remove(roomId);
                 playerToRoom.remove(ownerId, roomId);
-                playerTokens.remove(roomId);
+                playerTokenStore.removeRoom(roomId);
                 throw new IllegalStateException("Failed to initialize game session for room " + roomId);
             }
         }
@@ -253,13 +267,12 @@ public class GameRoomService {
             room.removePlayer(playerId);
             Map<String, String> sessions = roomPlayerSessions.get(roomId);
             if (sessions != null) sessions.remove(playerId);
-            Map<String, String> tokens = playerTokens.get(roomId);
-            if (tokens != null) tokens.remove(playerId);
+            playerTokenStore.removePlayer(roomId, playerId);
 
             if (room.getPlayers().isEmpty()) {
                 rooms.remove(roomId);
                 roomPlayerSessions.remove(roomId);
-                playerTokens.remove(roomId);
+                playerTokenStore.removeRoom(roomId);
                 roomRemoved = true;
             } else {
                 roomRemoved = false;
@@ -275,8 +288,7 @@ public class GameRoomService {
         GameRoom room = rooms.get(roomId);
         if (room == null) return false;
         room.removeSpectator(spectatorId);
-        Map<String, String> tokens = playerTokens.get(roomId);
-        if (tokens != null) tokens.remove(spectatorId);
+        playerTokenStore.removePlayer(roomId, spectatorId);
         publishRoomState(roomId, RoomEvent.ROOM_STATE);
         return true;
     }
@@ -670,8 +682,7 @@ public class GameRoomService {
             boolean member = room.hasPlayer(playerId)
                     || room.getSpectators().stream().anyMatch(p -> p.id().equals(playerId));
             if (!member) throw new IllegalArgumentException("Player not in room");
-            return playerTokens.computeIfAbsent(roomId, id -> new ConcurrentHashMap<>())
-                    .computeIfAbsent(playerId, id -> UUID.randomUUID().toString());
+            return playerTokenStore.putIfAbsent(roomId, playerId, UUID.randomUUID().toString());
         }
     }
 
@@ -693,7 +704,7 @@ public class GameRoomService {
                     || room.getSpectators().stream().anyMatch(p -> p.id().equals(playerId));
             if (!member) throw new IllegalArgumentException("Player not in room");
             String fresh = UUID.randomUUID().toString();
-            playerTokens.computeIfAbsent(roomId, id -> new ConcurrentHashMap<>()).put(playerId, fresh);
+            playerTokenStore.put(roomId, playerId, fresh);
             return fresh;
         }
     }
@@ -730,8 +741,7 @@ public class GameRoomService {
     public void verifyPlayerToken(String roomId, String playerId, String providedToken) {
         GameRoom room = rooms.get(roomId);
         if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
-        Map<String, String> tokens = playerTokens.get(roomId);
-        String expected = tokens != null ? tokens.get(playerId) : null;
+        String expected = playerTokenStore.get(roomId, playerId);
         if (expected == null
                 || providedToken == null
                 || providedToken.isBlank()
@@ -751,18 +761,15 @@ public class GameRoomService {
         if (providedToken == null || providedToken.isBlank()) {
             throw new SecurityException(PLAYER_TOKEN_FAILURE_MESSAGE);
         }
-        Map<String, String> tokens = playerTokens.get(roomId);
-        if (tokens != null && tokens.values().stream().anyMatch(providedToken::equals)) {
+        if (playerTokenStore.containsToken(roomId, providedToken)) {
             return;
         }
         throw new SecurityException(PLAYER_TOKEN_FAILURE_MESSAGE);
     }
 
     public void verifyPlayerTokenForPlayer(String playerId, String providedToken) {
-        if (providedToken != null && !providedToken.isBlank()) {
-            for (Map<String, String> tokens : playerTokens.values()) {
-                if (providedToken.equals(tokens.get(playerId))) return;
-            }
+        if (playerTokenStore.containsTokenForPlayer(playerId, providedToken)) {
+            return;
         }
         throw new SecurityException(PLAYER_TOKEN_FAILURE_MESSAGE);
     }
@@ -811,7 +818,7 @@ public class GameRoomService {
                     if (isExpired(room, now)) {
                         rooms.remove(roomId);
                         roomPlayerSessions.remove(roomId);
-                        playerTokens.remove(roomId);
+                        playerTokenStore.removeRoom(roomId);
                     }
                 }
             }
@@ -820,7 +827,7 @@ public class GameRoomService {
         Set<String> validRoomIds = rooms.keySet();
         playerToRoom.entrySet().removeIf(entry -> !validRoomIds.contains(entry.getValue()));
         roomPlayerSessions.keySet().retainAll(validRoomIds);
-        playerTokens.keySet().retainAll(validRoomIds);
+        playerTokenStore.retainRooms(validRoomIds);
     }
 
     public void finishRoom(String roomId) {
@@ -841,7 +848,7 @@ public class GameRoomService {
 
             rooms.remove(roomId, room);
             roomPlayerSessions.remove(roomId);
-            playerTokens.remove(roomId);
+            playerTokenStore.removeRoom(roomId);
         }
     }
 }

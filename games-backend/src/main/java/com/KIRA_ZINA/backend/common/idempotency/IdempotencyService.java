@@ -1,32 +1,47 @@
 package com.KIRA_ZINA.backend.common.idempotency;
 
-import org.springframework.http.HttpStatus;
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 @Component
 public class IdempotencyService {
 
-    private static final long TTL_MS = 10 * 60 * 1000L;
+    public static final long TTL_MS = 10 * 60 * 1000L;
     private static final int MAX_ENTRIES = 50_000;
     private static final long PENDING_TIMEOUT_MS = 5000L;
+    private static final long REDIS_POLL_INTERVAL_MS = 50L;
 
-    private final ConcurrentHashMap<String, Reservation> store = new ConcurrentHashMap<>();
+    private final IdempotencyStore store;
 
-    private static class Reservation {
+    public IdempotencyService() {
+        this(new InMemoryIdempotencyStore());
+    }
+
+    @Autowired
+    public IdempotencyService(IdempotencyStore store) {
+        this.store = store != null ? store : new InMemoryIdempotencyStore();
+    }
+
+    public static class Reservation {
+        @JsonProperty("state")
         final String state; // "PENDING" or "COMPLETED"
+        @JsonProperty("status")
         final int status;
+        @JsonProperty("body")
         final String body;
+        @JsonProperty("createdAt")
         final long createdAt;
-        final CountDownLatch latch;
+        @JsonIgnore
+        final transient CountDownLatch latch;
 
         Reservation(String state) {
             this.state = state;
@@ -44,6 +59,26 @@ public class IdempotencyService {
             this.latch = new CountDownLatch(1);
             this.latch.countDown();
         }
+
+        @JsonCreator
+        public Reservation(
+                @JsonProperty("state") String state,
+                @JsonProperty("status") int status,
+                @JsonProperty("body") String body,
+                @JsonProperty("createdAt") long createdAt) {
+            this.state = state;
+            this.status = status;
+            this.body = body;
+            this.createdAt = createdAt;
+            // Deserialized cross-JVM reservations have no in-process latch;
+            // awaitCompletion() falls back to short polling against the store.
+            this.latch = null;
+        }
+
+        public String getState() { return state; }
+        public int getStatus() { return status; }
+        public String getBody() { return body; }
+        public long getCreatedAt() { return createdAt; }
     }
 
     public String makeKey(String scope, String resourceId, String idempotencyKey) {
@@ -56,7 +91,7 @@ public class IdempotencyService {
         String fullKey = makeKey(scope, resourceId, idempotencyKey);
         Reservation res = store.get(fullKey);
 
-        if (res != null && res.state.equals("COMPLETED")) {
+        if (res != null && "COMPLETED".equals(res.state)) {
             if ((System.currentTimeMillis() - res.createdAt) > TTL_MS) {
                 store.remove(fullKey);
                 return executeScope(action, snapshotter, scope, resourceId, idempotencyKey, fullKey);
@@ -65,11 +100,10 @@ public class IdempotencyService {
             throw new IdempotencyReplayException(res.status, res.body);
         }
 
-        if (res != null && res.state.equals("PENDING")) {
-            // Wait briefly for the other thread to complete
-            boolean completed = res.latch.await(PENDING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        if (res != null && "PENDING".equals(res.state)) {
+            awaitCompletion(fullKey, res);
             Reservation current = store.get(fullKey);
-            if (current != null && current.state.equals("COMPLETED")) {
+            if (current != null && "COMPLETED".equals(current.state)) {
                 if ((System.currentTimeMillis() - current.createdAt) > TTL_MS) {
                     store.remove(fullKey);
                     return executeScope(action, snapshotter, scope, resourceId, idempotencyKey, fullKey);
@@ -89,11 +123,10 @@ public class IdempotencyService {
         Reservation pending = new Reservation("PENDING");
         Reservation existing = store.putIfAbsent(fullKey, pending);
         if (existing != null) {
-            // Another thread won the race; treat as concurrent
-            if (existing.state.equals("PENDING")) {
-                boolean done = existing.latch.await(PENDING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if ("PENDING".equals(existing.state)) {
+                awaitCompletion(fullKey, existing);
                 Reservation after = store.get(fullKey);
-                if (after != null && after.state.equals("COMPLETED")) {
+                if (after != null && "COMPLETED".equals(after.state)) {
                     if ((System.currentTimeMillis() - after.createdAt) > TTL_MS) {
                         store.remove(fullKey);
                         return executeScope(action, snapshotter, scope, resourceId, idempotencyKey, fullKey);
@@ -102,7 +135,7 @@ public class IdempotencyService {
                 }
                 throw new IdempotencyInProgressException();
             }
-            if (existing.state.equals("COMPLETED")) {
+            if ("COMPLETED".equals(existing.state)) {
                 if ((System.currentTimeMillis() - existing.createdAt) > TTL_MS) {
                     store.remove(fullKey);
                     return executeScope(action, snapshotter, scope, resourceId, idempotencyKey, fullKey);
@@ -113,31 +146,40 @@ public class IdempotencyService {
 
         try {
             T result = action.get();
-            // execute() owns the full lifecycle: serialize the successful result, persist the
-            // COMPLETED reservation, release waiters, then return. Controllers no longer need
-            // a separate storeCompleted() call.
             CachedResponseSnapshot snapshot = snapshotter != null ? snapshotter.apply(result) : null;
             if (snapshot != null && snapshot.status >= 200 && snapshot.status < 300) {
                 store.put(fullKey, new Reservation("COMPLETED", snapshot.status, snapshot.body));
             } else {
-                // Non-2xx (or missing) snapshots are not cached; release the reservation so
-                // the next request with this key executes fresh.
                 store.remove(fullKey);
             }
             pending.latch.countDown();
             return result;
         } catch (Exception e) {
-            // On failure, release the reservation so retry can proceed
             store.remove(fullKey);
             pending.latch.countDown();
             throw e;
         }
     }
 
+    private void awaitCompletion(String fullKey, Reservation pending) throws InterruptedException {
+        if (pending.latch != null) {
+            pending.latch.await(PENDING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return;
+        }
+        long deadline = System.currentTimeMillis() + PENDING_TIMEOUT_MS;
+        while (System.currentTimeMillis() < deadline) {
+            Reservation current = store.get(fullKey);
+            if (current == null || !"PENDING".equals(current.state)) {
+                return;
+            }
+            Thread.sleep(REDIS_POLL_INTERVAL_MS);
+        }
+    }
+
     public ResponseEntity<Object> replayResponse(String scope, String resourceId, String idempotencyKey) throws IdempotencyReplayException {
         String fullKey = makeKey(scope, resourceId, idempotencyKey);
         Reservation res = store.get(fullKey);
-        if (res == null || !res.state.equals("COMPLETED")) {
+        if (res == null || !"COMPLETED".equals(res.state)) {
             throw new IdempotencyReplayException(-1, null);
         }
         if ((System.currentTimeMillis() - res.createdAt) > TTL_MS) {
@@ -150,7 +192,7 @@ public class IdempotencyService {
     public CachedResponseSnapshot replayCachedResponse(String scope, String resourceId, String idempotencyKey) {
         String fullKey = makeKey(scope, resourceId, idempotencyKey);
         Reservation res = store.get(fullKey);
-        if (res == null || !res.state.equals("COMPLETED")) return null;
+        if (res == null || !"COMPLETED".equals(res.state)) return null;
         if ((System.currentTimeMillis() - res.createdAt) > TTL_MS) {
             store.remove(fullKey);
             return null;
@@ -160,16 +202,7 @@ public class IdempotencyService {
 
     @Scheduled(fixedDelayString = "${games.idempotency.cleanup-delay-ms:600000}")
     public void cleanupExpired() {
-        long now = System.currentTimeMillis();
-        store.entrySet().removeIf(e -> (now - e.getValue().createdAt) > TTL_MS);
-        while (store.size() > MAX_ENTRIES) {
-            List<String> oldestKeys = store.entrySet().stream()
-                    .sorted((a, b) -> Long.compare(a.getValue().createdAt, b.getValue().createdAt))
-                    .limit(Math.max(1, MAX_ENTRIES / 10))
-                    .map(Map.Entry::getKey)
-                    .collect(Collectors.toList());
-            oldestKeys.forEach(store::remove);
-        }
+        store.cleanupExpired(System.currentTimeMillis(), TTL_MS, MAX_ENTRIES);
     }
 
     @FunctionalInterface

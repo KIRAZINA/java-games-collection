@@ -871,11 +871,12 @@ class GamesBackendIntegrationTest {
             Map<String, ?> roomPlayerSessions = (Map<String, ?>) roomPlayerSessionsField.get(gameRoomService);
             roomPlayerSessions.clear();
 
-            Field playerTokensField = GameRoomService.class.getDeclaredField("playerTokens");
+            Field playerTokensField = GameRoomService.class.getDeclaredField("playerTokenStore");
             playerTokensField.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            Map<String, ?> playerTokens = (Map<String, ?>) playerTokensField.get(gameRoomService);
-            playerTokens.clear();
+            Object tokenStore = playerTokensField.get(gameRoomService);
+            if (tokenStore instanceof com.KIRA_ZINA.backend.common.store.InMemoryPlayerTokenStore inMem) {
+                inMem.clear();
+            }
         }
     }
 

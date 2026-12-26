@@ -201,8 +201,11 @@ public class IdempotencyAndHardeningTest {
 
             Field storeField = IdempotencyService.class.getDeclaredField("store");
             storeField.setAccessible(true);
+            Object idempotencyStore = storeField.get(idempotencyService);
+            Field backingMapField = idempotencyStore.getClass().getDeclaredField("store");
+            backingMapField.setAccessible(true);
             @SuppressWarnings("unchecked")
-            Map<String, Object> store = (Map<String, Object>) storeField.get(idempotencyService);
+            Map<String, Object> store = (Map<String, Object>) backingMapField.get(idempotencyStore);
 
             String staleKey1 = idempotencyService.makeKey("test:cleanup", "r1", "stale1");
             String staleKey2 = idempotencyService.makeKey("test:cleanup", "r1", "stale2");
