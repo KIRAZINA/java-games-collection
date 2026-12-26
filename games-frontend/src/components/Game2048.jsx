@@ -4,6 +4,7 @@ import { game2048Api, roomsApi } from '../api/api.js';
 import { useRoomSocket } from '../hooks/useRoomSocket.js';
 import { ConnectionStatus } from './ConnectionStatus.jsx';
 import { roomWinnerLabel } from './roomWinner.js';
+import { RematchControl } from './RematchControl.jsx';
 
 const TILE_COLORS = {
   0:    '#cdc1b4',
@@ -26,7 +27,7 @@ function formatTime(seconds) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export function Game2048({ roomId, playerId, playerName, onExit }) {
+export function Game2048({ roomId, playerId, playerName, onExit, isSinglePlayer = false, onRematchToLobby }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState('');
   const [pollError, setPollError] = useState('');
@@ -41,6 +42,7 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
   const prevOpponentsRef = useRef([]);
   const prevScoreRef = useRef(0);
   const moveRef = useRef(null);
+  const prevRoomPhaseRef = useRef('LOBBY');
 
   const createSession = useCallback(async () => {
     setBusy(true);
@@ -70,8 +72,13 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
   const handleRoomState = useCallback((roomState) => {
     if (!roomState) return;
     setPollError('');
+    const prevPhase = prevRoomPhaseRef.current;
+    prevRoomPhaseRef.current = roomState.roomPhase;
     setRoomPhase(roomState.roomPhase);
     setWinnerLabel(roomWinnerLabel(roomState));
+    if (prevPhase === 'GAME_OVER' && roomState.roomPhase === 'LOBBY') {
+      onRematchToLobby?.(roomId, '2048');
+    }
     if (roomState.roomPhase === 'PLAYING') {
       setTimeRemaining(roomState.timeRemaining);
     }
@@ -102,7 +109,7 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
       }
     }
     prevOpponentsRef.current = others;
-  }, [playerId]);
+  }, [playerId, roomId, onRematchToLobby]);
 
   const handleRoomError = useCallback((err) => {
     if (err?.status === 404) {
@@ -237,6 +244,10 @@ export function Game2048({ roomId, playerId, playerName, onExit }) {
 
       {roomPhase === 'GAME_OVER' && winnerLabel && (
         <p className="winner-line" role="status">Winner: {winnerLabel}</p>
+      )}
+
+      {roomId && !isSinglePlayer && roomPhase === 'GAME_OVER' && (
+        <RematchControl roomId={roomId} playerId={playerId} />
       )}
 
       {opponentAlert && (

@@ -3,7 +3,7 @@ vi.mock('../hooks/useRoomSocket.js', async () => {
   return { useRoomSocket: mod.useRoomSocket };
 });
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Blackjack } from '../components/Blackjack.jsx';
@@ -24,6 +24,7 @@ vi.mock('../api/api.js', () => ({
     getRoomState: vi.fn(),
     joinRoom: vi.fn(),
     leaveRoom: vi.fn(),
+    rematch: vi.fn(),
   },
 }));
 
@@ -384,6 +385,59 @@ describe('Blackjack Component', () => {
       expect(panel.textContent).toContain('$50.00');
       expect(panel.textContent).toContain('PLAYER_TURN');
       expect(panel.textContent).not.toContain('Dealer:');
+    });
+
+    it('renders winner and rematch button at GAME_OVER, calls rematch, and transitions on LOBBY', async () => {
+      const { roomSocketMock } = await import('./roomSocketMock.js');
+      const onRematchToLobby = vi.fn();
+      roomsApi.getRoomState.mockResolvedValue({
+        roomId: 'r1',
+        roomPhase: 'GAME_OVER',
+        winnerId: 'me',
+        winnerScore: 140,
+        players: [
+          { playerId: 'me', playerName: 'Me', metrics: { balance: 140, phase: 'ROUND_OVER' } },
+          { playerId: 'bob', playerName: 'Bob', metrics: { balance: 90, phase: 'ROUND_OVER' } },
+        ],
+      });
+      roomsApi.registerSession.mockResolvedValue(undefined);
+      roomsApi.rematch.mockResolvedValue({ roomId: 'r1', roomPhase: 'LOBBY' });
+
+      render(
+        <Blackjack
+          roomId="r1"
+          playerId="me"
+          playerName="Me"
+          onRematchToLobby={onRematchToLobby}
+        />
+      );
+
+      expect(await screen.findByText("Time's Up!")).toBeInTheDocument();
+      expect(await screen.findByRole('status')).toHaveTextContent('Winner: Me (140)');
+
+      await user.click(screen.getByRole('button', { name: /Play Again \/ Rematch/i }));
+      expect(roomsApi.rematch).toHaveBeenCalledWith('r1', 'me');
+
+      await act(async () => {
+        roomSocketMock.emitRoomState({ roomId: 'r1', roomPhase: 'LOBBY', players: [] });
+      });
+      await waitFor(() => expect(onRematchToLobby).toHaveBeenCalledWith('r1', 'blackjack'));
+    });
+
+    it('hides rematch button in solo Blackjack room at GAME_OVER', async () => {
+      roomsApi.getRoomState.mockResolvedValue({
+        roomId: 'r-solo',
+        roomPhase: 'GAME_OVER',
+        winnerId: 'me',
+        winnerScore: 100,
+        players: [{ playerId: 'me', playerName: 'Me', metrics: { balance: 100 } }],
+      });
+      roomsApi.registerSession.mockResolvedValue(undefined);
+
+      render(<Blackjack roomId="r-solo" playerId="me" playerName="Me" isSinglePlayer={true} />);
+
+      expect(await screen.findByText("Time's Up!")).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Play Again \/ Rematch/i })).not.toBeInTheDocument();
     });
   });
 });

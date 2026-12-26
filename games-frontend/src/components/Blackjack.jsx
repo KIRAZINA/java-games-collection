@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { blackjackApi, roomsApi } from '../api/api.js';
 import { useRoomSocket } from '../hooks/useRoomSocket.js';
 import { ConnectionStatus } from './ConnectionStatus.jsx';
+import { roomWinnerLabel } from './roomWinner.js';
+import { RematchControl } from './RematchControl.jsx';
 
 export function GameHeader({ title, meta }) {
   return (
@@ -94,7 +96,7 @@ function OpponentPanel({ opp }) {
   );
 }
 
-export function Blackjack({ roomId, playerId, playerName, onExit }) {
+export function Blackjack({ roomId, playerId, playerName, onExit, isSinglePlayer = false, onRematchToLobby }) {
   const [state, setState] = useState(null);
   const [difficulty, setDifficulty] = useState('BASIC');
   const [bet, setBet] = useState(10);
@@ -103,11 +105,13 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
   const [busy, setBusy] = useState(false);
   const [opponents, setOpponents] = useState([]);
   const [roomPhase, setRoomPhase] = useState('LOBBY');
+  const [winnerLabel, setWinnerLabel] = useState(null);
   const [countdown, setCountdown] = useState(null);
   const [balanceFlash, setBalanceFlash] = useState('');
   const registeredRef = useRef(false);
   const intervalRef = useRef(null);
   const prevBalanceRef = useRef(null);
+  const prevRoomPhaseRef = useRef('LOBBY');
 
   const run = useCallback(async (action) => {
     setBusy(true);
@@ -139,7 +143,15 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
   const handleRoomState = useCallback((roomState) => {
     if (!roomState) return;
     setPollError('');
-    if (roomState.roomPhase) setRoomPhase(roomState.roomPhase);
+    if (roomState.roomPhase) {
+      const prevPhase = prevRoomPhaseRef.current;
+      prevRoomPhaseRef.current = roomState.roomPhase;
+      setRoomPhase(roomState.roomPhase);
+      if (prevPhase === 'GAME_OVER' && roomState.roomPhase === 'LOBBY') {
+        onRematchToLobby?.(roomId, 'blackjack');
+      }
+    }
+    setWinnerLabel(roomWinnerLabel(roomState));
     // Opponents and their live card data come from the room state payload's
     // players[] (including the `blackjack` projection). Delivered by STOMP
     // events and the side-effect-free resync GET on (re)connect.
@@ -155,7 +167,7 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
       }))
       .sort((a, b) => String(a.playerId).localeCompare(String(b.playerId)));
     setOpponents(others);
-  }, [playerId]);
+  }, [playerId, roomId, onRematchToLobby]);
 
   const handleRoomError = useCallback((err) => {
     if (err?.status === 404) {
@@ -286,6 +298,20 @@ export function Blackjack({ roomId, playerId, playerName, onExit }) {
           <button onClick={onExit} style={{ minHeight: 36, padding: '0 12px' }}>Exit Room</button>
         )}
       </div>
+
+      {roomId && roomPhase === 'GAME_OVER' && (
+        <div className="timer-display timer-expired">
+          Time's Up!
+        </div>
+      )}
+
+      {roomId && roomPhase === 'GAME_OVER' && winnerLabel && (
+        <p className="winner-line" role="status">Winner: {winnerLabel}</p>
+      )}
+
+      {roomId && !isSinglePlayer && roomPhase === 'GAME_OVER' && (
+        <RematchControl roomId={roomId} playerId={playerId} />
+      )}
 
       {/* ─── Notification Toast ───────────────────────────────────────── */}
       {state?.notifications?.length > 0 && (

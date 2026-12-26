@@ -3,7 +3,7 @@ vi.mock('../hooks/useRoomSocket.js', async () => {
   return { useRoomSocket: mod.useRoomSocket };
 });
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Minesweeper } from '../components/Minesweeper.jsx';
@@ -21,6 +21,7 @@ vi.mock('../api/api.js', () => ({
     getRoomState: vi.fn(),
     getRoomProgress: vi.fn(),
     registerSession: vi.fn(),
+    rematch: vi.fn(),
   },
   // GameHeader is imported in Minesweeper via Blackjack — stub it
   blackjackApi: {},
@@ -242,5 +243,39 @@ describe('Minesweeper settled room winner', () => {
     expect(await screen.findByRole('status', {}, { timeout: 4000 })).toHaveTextContent(
       'Winner: Bob (120)'
     );
+  });
+
+  it('calls roomsApi.rematch and returns to lobby when PHASE_CHANGED LOBBY arrives', async () => {
+    const user = userEvent.setup();
+    const { roomSocketMock } = await import('./roomSocketMock.js');
+    const onRematchToLobby = vi.fn();
+    roomsApi.getRoomState.mockResolvedValue(settledRoomState);
+    roomsApi.rematch.mockResolvedValue({ ...settledRoomState, roomPhase: 'LOBBY' });
+
+    render(
+      <Minesweeper
+        roomId="r-ms-win"
+        playerId="p-1"
+        playerName="Bob"
+        onRematchToLobby={onRematchToLobby}
+      />
+    );
+
+    const rematchBtn = await screen.findByRole('button', { name: /Play Again \/ Rematch/i });
+    await user.click(rematchBtn);
+    expect(roomsApi.rematch).toHaveBeenCalledWith('r-ms-win', 'p-1');
+
+    await act(async () => {
+      roomSocketMock.emitRoomState({ ...settledRoomState, roomPhase: 'LOBBY', winnerId: null, winnerScore: null });
+    });
+    await waitFor(() => expect(onRematchToLobby).toHaveBeenCalledWith('r-ms-win', 'minesweeper'));
+  });
+
+  it('hides rematch button for solo Minesweeper rooms', async () => {
+    roomsApi.getRoomState.mockResolvedValue(settledRoomState);
+    render(<Minesweeper roomId="r-ms-win" playerId="p-1" playerName="Bob" isSinglePlayer={true} />);
+
+    expect(await screen.findByText("Time's Up!", {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Play Again \/ Rematch/i })).not.toBeInTheDocument();
   });
 });

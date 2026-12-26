@@ -249,6 +249,7 @@ test('B3 - two-player 2048 room settles to GAME_OVER after the 8s time limit', a
     data: { playerId: `api-owner-${RUN}` },
   });
   expect(ownerReady.status(), await ownerReady.text()).toBe(200);
+  const ownerReadyToken = (await ownerReady.json()).playerToken as string;
 
   // Both: click "I'm Ready!"
   const readyA = pageA.getByRole('button', { name: "I'm Ready!" });
@@ -294,7 +295,9 @@ test('B3 - two-player 2048 room settles to GAME_OVER after the 8s time limit', a
   const winnerB = await pageB.getByText(/^Winner: /).innerText();
   expect(winnerA).toBe(winnerB);
 
-  const state = await request.get(`/api/rooms/${roomId}/state`);
+  const state = await request.get(`/api/rooms/${roomId}/state`, {
+    headers: { 'X-Player-Token': ownerReadyToken },
+  });
   const stateJson = await state.json();
   expect(stateJson.roomPhase).toBe('GAME_OVER');
   expect(typeof stateJson.winnerId).toBe('string');

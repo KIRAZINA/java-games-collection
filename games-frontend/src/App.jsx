@@ -45,6 +45,7 @@ function App() {
   const [page, setPage] = useState('welcome');
   const [activeGame, setActiveGame] = useState(null);
   const [currentRoom, setCurrentRoom] = useState(null);
+  const [resumeRoomId, setResumeRoomId] = useState(null);
   const [pendingNavigationTarget, setPendingNavigationTarget] = useState(null);
   // F1: this used to be `useMemo(() => \`player-...\`, [])` with bracket
   // destructuring, which takes the FIRST CHARACTER of the generator's string -
@@ -83,6 +84,7 @@ function App() {
     }
 
     if (!currentRoom) {
+      setResumeRoomId(null);
       setActiveGame(targetGame);
       setPage('lobby');
       return;
@@ -104,6 +106,7 @@ function App() {
 
     const room = currentRoom;
     setCurrentRoom(null);
+    setResumeRoomId(null);
     setPendingNavigationTarget(null);
 
     if (room) {
@@ -133,15 +136,30 @@ function App() {
       clearRoomToken(currentRoom.roomId);
       setCurrentRoom(null);
     }
+    setResumeRoomId(null);
     setLobbyNotice(message);
     setPage('lobby');
   }
 
-  function handleEnterGame(enteredRoomId, gameType) {
-    setCurrentRoom({ roomId: enteredRoomId, gameType, playerId });
+  function handleEnterGame(enteredRoomId, gameType, options = {}) {
+    setCurrentRoom({
+      roomId: enteredRoomId,
+      gameType,
+      playerId,
+      isSinglePlayer: Boolean(options.isSinglePlayer),
+    });
+    setResumeRoomId(null);
     setActiveGame(gameType);
     setLobbyNotice('');
     setPage('game');
+  }
+
+  function handleRematchToLobby(roomId, gameType) {
+    setCurrentRoom(null);
+    setActiveGame(gameType);
+    setResumeRoomId(roomId);
+    setLobbyNotice('');
+    setPage('lobby');
   }
 
   async function handleQuickPlay(gameKey) {
@@ -168,6 +186,7 @@ function App() {
     }
 
     setActiveGame(gameKey);
+    setResumeRoomId(null);
     setLobbyNotice('');
     setPage('lobby');
 
@@ -213,7 +232,7 @@ function App() {
 
       if (summary) {
         setRoomToken(summary.roomId, summary.playerToken);
-        handleEnterGame(summary.roomId, gameKey);
+        handleEnterGame(summary.roomId, gameKey, { isSinglePlayer: true });
         return;
       }
       // Both attempts failed. A 5xx may still have left a room behind, so
@@ -240,6 +259,7 @@ function App() {
     }
     clearRoomToken(currentRoom.roomId);
     setCurrentRoom(null);
+    setResumeRoomId(null);
     setLobbyNotice('');
     setPage('lobby');
   }
@@ -248,6 +268,7 @@ function App() {
     setPage('welcome');
     setActiveGame(null);
     setCurrentRoom(null);
+    setResumeRoomId(null);
     setLobbyNotice('');
     if (currentRoom) {
       roomsApi.leaveRoom(currentRoom.roomId, currentRoom.playerId).catch(() => {});
@@ -320,16 +341,38 @@ function App() {
             onAuthLost={handleAuthLost}
             notice={lobbyNotice}
             creating={quickPlayInFlight}
+            resumeRoomId={resumeRoomId}
           />
         )}
         {page === 'game' && activeGame === 'blackjack' && (
-          <Blackjack roomId={currentRoom?.roomId} playerId={playerId} playerName={playerName} onExit={handleExitRoom} />
+          <Blackjack
+            roomId={currentRoom?.roomId}
+            playerId={playerId}
+            playerName={playerName}
+            onExit={handleExitRoom}
+            isSinglePlayer={Boolean(currentRoom?.isSinglePlayer)}
+            onRematchToLobby={handleRematchToLobby}
+          />
         )}
         {page === 'game' && activeGame === 'minesweeper' && (
-          <Minesweeper roomId={currentRoom?.roomId} playerId={playerId} playerName={playerName} onExit={handleExitRoom} />
+          <Minesweeper
+            roomId={currentRoom?.roomId}
+            playerId={playerId}
+            playerName={playerName}
+            onExit={handleExitRoom}
+            isSinglePlayer={Boolean(currentRoom?.isSinglePlayer)}
+            onRematchToLobby={handleRematchToLobby}
+          />
         )}
         {page === 'game' && activeGame === '2048' && (
-          <Game2048 roomId={currentRoom?.roomId} playerId={playerId} playerName={playerName} onExit={handleExitRoom} />
+          <Game2048
+            roomId={currentRoom?.roomId}
+            playerId={playerId}
+            playerName={playerName}
+            onExit={handleExitRoom}
+            isSinglePlayer={Boolean(currentRoom?.isSinglePlayer)}
+            onRematchToLobby={handleRematchToLobby}
+          />
         )}
       </section>
 

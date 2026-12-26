@@ -3,7 +3,7 @@ vi.mock('../hooks/useRoomSocket.js', async () => {
   return { useRoomSocket: mod.useRoomSocket };
 });
 
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Game2048 } from '../components/Game2048.jsx';
@@ -20,6 +20,7 @@ vi.mock('../api/api.js', () => ({
     getRoomState: vi.fn(),
     getRoomProgress: vi.fn(),
     registerSession: vi.fn(),
+    rematch: vi.fn(),
   },
 }));
 
@@ -271,5 +272,46 @@ describe('Game2048 settled room winner', () => {
 
     expect(await screen.findByText("Time's Up!", {}, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('calls roomsApi.rematch on click and shows visible error on 409/403', async () => {
+    const user = userEvent.setup();
+    roomsApi.getRoomState.mockResolvedValue(settledRoomState);
+    const conflict = new Error('Room is not in GAME_OVER phase');
+    conflict.status = 409;
+    const forbidden = new Error('Invalid or missing player token');
+    forbidden.status = 403;
+    roomsApi.rematch.mockRejectedValueOnce(conflict).mockRejectedValueOnce(forbidden);
+
+    render(<Game2048 roomId="r-win" playerId="p-1" playerName="Alice" />);
+
+    const rematchBtn = await screen.findByRole('button', { name: /Play Again \/ Rematch/i });
+    await user.click(rematchBtn);
+    expect(roomsApi.rematch).toHaveBeenCalledWith('r-win', 'p-1');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Room is not in GAME_OVER phase');
+
+    await user.click(rematchBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid or missing player token');
+  });
+
+  it('transitions back to lobby when ROOM_STATE returns LOBBY after GAME_OVER', async () => {
+    const { roomSocketMock } = await import('./roomSocketMock.js');
+    const onRematchToLobby = vi.fn();
+    roomsApi.getRoomState.mockResolvedValue(settledRoomState);
+
+    render(
+      <Game2048
+        roomId="r-win"
+        playerId="p-1"
+        playerName="Alice"
+        onRematchToLobby={onRematchToLobby}
+      />
+    );
+
+    expect(await screen.findByText("Time's Up!", {}, { timeout: 4000 })).toBeInTheDocument();
+    await act(async () => {
+      roomSocketMock.emitRoomState({ ...settledRoomState, roomPhase: 'LOBBY', winnerId: null, winnerScore: null });
+    });
+    await waitFor(() => expect(onRematchToLobby).toHaveBeenCalledWith('r-win', '2048'));
   });
 });

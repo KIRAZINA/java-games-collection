@@ -111,4 +111,42 @@ describe('Area 5 - 403 responses expose the status and drop the stale room token
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][1].headers['X-Player-Token']).toBe('spectator-token');
   });
+
+  it('roomsApi.rematch sends POST /rematch with X-Player-Token and optional Idempotency-Key', async () => {
+    setRoomToken('r-rematch', 'member-token');
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ roomId: 'r-rematch', roomPhase: 'LOBBY' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await roomsApi.rematch('r-rematch', 'p-1', 'idem-123');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/rooms/r-rematch/rematch');
+    expect(init.method).toBe('POST');
+    expect(init.headers['Content-Type']).toBe('application/json');
+    expect(init.headers['X-Player-Token']).toBe('member-token');
+    expect(init.headers['Idempotency-Key']).toBe('idem-123');
+    expect(JSON.parse(init.body)).toEqual({ playerId: 'p-1' });
+  });
+
+  it('roomsApi.rematch omits Idempotency-Key when not provided while preserving auth header', async () => {
+    setRoomToken('r-rematch-2', 'member-token-2');
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ roomId: 'r-rematch-2', roomPhase: 'LOBBY' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await roomsApi.rematch('r-rematch-2', 'p-2');
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.headers['Content-Type']).toBe('application/json');
+    expect(init.headers['X-Player-Token']).toBe('member-token-2');
+    expect(init.headers['Idempotency-Key']).toBeUndefined();
+  });
 });

@@ -87,13 +87,14 @@ export async function api(path, options = {}) {
   let response;
   try {
     const token = tokenForPath(path);
+    const { headers: optionHeaders, ...restOptions } = options;
     response = await fetch(`${API_BASE}${path}`, {
+      ...restOptions,
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { 'X-Player-Token': token } : {}),
-        ...(options.headers ?? {}),
+        ...(optionHeaders ?? {}),
       },
-      ...options,
     });
   } catch {
     throw new Error('Unable to reach the server. Please ensure the backend is running and try again.');
@@ -217,6 +218,12 @@ export const roomsApi = {
   markReady: (roomId, playerId) =>
     api(`/api/rooms/${roomId}/ready`, {
       method: 'POST',
+      body: JSON.stringify({ playerId }),
+    }),
+  rematch: (roomId, playerId, idempotencyKey) =>
+    api(`/api/rooms/${roomId}/rematch`, {
+      method: 'POST',
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
       body: JSON.stringify({ playerId }),
     }),
 };

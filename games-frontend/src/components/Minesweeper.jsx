@@ -4,6 +4,7 @@ import { minesweeperApi, roomsApi } from '../api/api.js';
 import { useRoomSocket } from '../hooks/useRoomSocket.js';
 import { ConnectionStatus } from './ConnectionStatus.jsx';
 import { roomWinnerLabel } from './roomWinner.js';
+import { RematchControl } from './RematchControl.jsx';
 
 function renderMineCell(cell) {
   if (!cell) return '';
@@ -20,7 +21,7 @@ function formatTime(seconds) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export function Minesweeper({ roomId, playerId, playerName, onExit }) {
+export function Minesweeper({ roomId, playerId, playerName, onExit, isSinglePlayer = false, onRematchToLobby }) {
   const [state, setState] = useState(null);
   const [settings, setSettings] = useState({ rows: 9, cols: 9, mines: 10 });
   const [error, setError] = useState('');
@@ -35,6 +36,7 @@ export function Minesweeper({ roomId, playerId, playerName, onExit }) {
   const prevOpponentsRef = useRef([]);
   const registeredRef = useRef(false);
   const prevScoreRef = useRef(0);
+  const prevRoomPhaseRef = useRef('LOBBY');
 
   const createSession = useCallback(async () => {
     setBusy(true);
@@ -68,8 +70,13 @@ export function Minesweeper({ roomId, playerId, playerName, onExit }) {
   const handleRoomState = useCallback((roomState) => {
     if (!roomState) return;
     setPollError('');
+    const prevPhase = prevRoomPhaseRef.current;
+    prevRoomPhaseRef.current = roomState.roomPhase;
     setRoomPhase(roomState.roomPhase);
     setWinnerLabel(roomWinnerLabel(roomState));
+    if (prevPhase === 'GAME_OVER' && roomState.roomPhase === 'LOBBY') {
+      onRematchToLobby?.(roomId, 'minesweeper');
+    }
     if (roomState.roomPhase === 'PLAYING') {
       setTimeRemaining(roomState.timeRemaining);
     }
@@ -106,7 +113,7 @@ export function Minesweeper({ roomId, playerId, playerName, onExit }) {
       }
     }
     prevOpponentsRef.current = others;
-  }, [playerId]);
+  }, [playerId, roomId, onRematchToLobby]);
 
   const handleRoomError = useCallback((err) => {
     if (err?.status === 404) {
@@ -235,6 +242,10 @@ export function Minesweeper({ roomId, playerId, playerName, onExit }) {
 
       {roomPhase === 'GAME_OVER' && winnerLabel && (
         <p className="winner-line" role="status">Winner: {winnerLabel}</p>
+      )}
+
+      {roomId && !isSinglePlayer && roomPhase === 'GAME_OVER' && (
+        <RematchControl roomId={roomId} playerId={playerId} />
       )}
 
       {opponentAlert && (

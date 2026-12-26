@@ -160,6 +160,15 @@ function ReadyCheckOverlay({ roomId, playerId, roomPhase, timeRemaining, onReady
   const [readyBusy, setReadyBusy] = useState(false);
 
   const countdown = roomPhase === 'READY_CHECK' ? Math.max(0, Math.min(3, timeRemaining)) : null;
+  const prevPhaseRef = useRef(roomPhase);
+
+  useEffect(() => {
+    if (prevPhaseRef.current !== 'LOBBY' && roomPhase === 'LOBBY') {
+      setReadySent(false);
+      setReadyError('');
+    }
+    prevPhaseRef.current = roomPhase;
+  }, [roomPhase]);
 
   async function handleMarkReady() {
     if (readyBusy) return;
@@ -219,14 +228,14 @@ function ReadyCheckOverlay({ roomId, playerId, roomPhase, timeRemaining, onReady
   );
 }
 
-export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickPlay, onAuthLost, notice, creating }) {
+export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickPlay, onAuthLost, notice, creating, resumeRoomId = null }) {
   const [rooms, setRooms] = useState([]);
   const [error, setError] = useState('');
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const [activeRoomId, setActiveRoomId] = useState(null);
-  const [roomPhase, setRoomPhase] = useState(null);
+  const [activeRoomId, setActiveRoomId] = useState(resumeRoomId ?? null);
+  const [roomPhase, setRoomPhase] = useState(resumeRoomId ? 'LOBBY' : null);
   const [timeRemaining, setTimeRemaining] = useState(0);
   const [readySent, setReadySent] = useState(false);
   // G1 (step 6b.2): this lobby owns the room membership from create/join until
@@ -235,6 +244,8 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
   // handedOffRef marks the moment the game takes over.
   const handedOffRef = useRef(false);
   const enteredRoomRef = useRef(null);
+  const activeRoomSoloRef = useRef(false);
+  const prevGameKeyRef = useRef(gameKey);
 
   // Three cases decide whether this leave runs - do not "simplify" it away:
   //   1. handed off to the game (handedOffRef) -> the game owns the room from
@@ -257,7 +268,10 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
   // Switching games while waiting would otherwise keep showing the old room's
   // overlay under the new game's lobby; dropping the room runs the leave above.
   useEffect(() => {
-    setActiveRoomId(null);
+    if (prevGameKeyRef.current !== gameKey) {
+      prevGameKeyRef.current = gameKey;
+      setActiveRoomId(null);
+    }
   }, [gameKey]);
 
   useEffect(() => {
@@ -291,7 +305,7 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
       if (enteredRoomRef.current === activeRoomId) return;
       enteredRoomRef.current = activeRoomId;
       handedOffRef.current = true;
-      onEnterGame(activeRoomId, gameKey);
+      onEnterGame(activeRoomId, gameKey, { isSinglePlayer: activeRoomSoloRef.current });
     }
   }, [activeRoomId, gameKey, onEnterGame]);
 
@@ -341,12 +355,13 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
     try {
       if (summary) {
         setRoomToken(summary.roomId, summary.playerToken);
+        activeRoomSoloRef.current = Boolean(summary.isSinglePlayer);
         // G1 (step 6b.2): every room that still has a ready step waits in this
         // lobby - the game components' waiting cards have no way to mark a player
         // ready, so sending players there meant nobody could ever start a
         // multiplayer game. Only a solo blackjack room skips straight through.
         if (summary.isSinglePlayer && gameKey === 'blackjack') {
-          onEnterGame(summary.roomId, gameKey);
+          onEnterGame(summary.roomId, gameKey, { isSinglePlayer: true });
         } else {
           setActiveRoomId(summary.roomId);
           // Step 6e B1: refresh the list so the new room shows up right away when
@@ -381,9 +396,10 @@ export function RoomLobby({ gameKey, playerId, playerName, onEnterGame, onQuickP
     try {
       const summary = await roomsApi.joinRoom(room.roomId, playerId, playerName, password || undefined);
       setRoomToken(summary.roomId, summary.playerToken);
+      activeRoomSoloRef.current = Boolean(room.isSinglePlayer);
       // G1 (step 6b.2): same rule as create - wait here until PLAYING.
       if (room.isSinglePlayer && gameKey === 'blackjack') {
-        onEnterGame(summary.roomId, gameKey);
+        onEnterGame(summary.roomId, gameKey, { isSinglePlayer: true });
       } else {
         setActiveRoomId(summary.roomId);
         // Step 6e B1: refresh the list so the room we just joined is current
