@@ -15,6 +15,7 @@ import com.KIRA_ZINA.backend.common.store.InMemoryPlayerTokenStore;
 import com.KIRA_ZINA.backend.common.store.PlayerTokenStore;
 import com.KIRA_ZINA.backend.common.ws.RoomEvent;
 import com.KIRA_ZINA.backend.common.ws.RoomEventPublisher;
+import com.KIRA_ZINA.backend.config.GameMetricsBinder;
 
 import static com.KIRA_ZINA.backend.common.RoomProgressResponse.PlayerProgress;
 import jakarta.annotation.PostConstruct;
@@ -100,6 +101,22 @@ public class GameRoomService {
                 : new InMemoryGameRoomStore();
     }
 
+    /** Metrics hook; null in tests that construct the service by hand. */
+    private GameMetricsBinder metrics;
+
+    @Autowired(required = false)
+    public void setMetrics(GameMetricsBinder metrics) {
+        this.metrics = metrics;
+    }
+
+    private void countCreated() {
+        if (metrics != null) metrics.roomCreated();
+    }
+
+    private void countRematch() {
+        if (metrics != null) metrics.rematchRequested();
+    }
+
     private void publishRoomState(String roomId, String type) {
         if (roomId == null || !roomStore.exists(roomId)) {
             return;
@@ -138,6 +155,7 @@ public class GameRoomService {
         room.addPlayer(ownerId, ownerName, false);
         roomStore.save(room);
         roomStore.putPlayerToRoom(ownerId, roomId);
+        countCreated();
 
         if (securedSettings.isSinglePlayer()) {
             room.markReady(ownerId);
@@ -742,6 +760,7 @@ public class GameRoomService {
             room.resetForRematch();
             roomStore.save(room);
             roomStore.clearRoomSessions(roomId);
+            countRematch();
         }
         publishRoomState(roomId, RoomEvent.PHASE_CHANGED);
         return getRoomState(roomId);

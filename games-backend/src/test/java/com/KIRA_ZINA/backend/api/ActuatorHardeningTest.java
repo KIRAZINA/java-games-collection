@@ -60,15 +60,29 @@ class ActuatorHardeningTest {
     }
 
     @Test
-    @DisplayName("env/beans/configprops/heapdump/threaddump/loggers/mappings/metrics are not exposed")
+    @DisplayName("env/beans/configprops/heapdump/threaddump/loggers/mappings are not exposed")
     void sensitiveEndpointsNotExposed() throws Exception {
         List<String> hidden = List.of(
                 "/actuator/env", "/actuator/beans", "/actuator/configprops",
                 "/actuator/heapdump", "/actuator/threaddump", "/actuator/loggers",
-                "/actuator/mappings", "/actuator/metrics");
+                "/actuator/mappings");
         for (String path : hidden) {
             mockMvc.perform(get(path)).andExpect(status().isNotFound());
         }
+    }
+
+    @Test
+    @DisplayName("Phase 5: /actuator/metrics and /actuator/prometheus are exposed on GET")
+    void metricsAndPrometheusExposed() throws Exception {
+        mockMvc.perform(get("/actuator/metrics"))
+                .andExpect(status().isOk());
+        String body = mockMvc.perform(get("/actuator/prometheus"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertTrue(body.contains("games_rooms_active"),
+                "prometheus scrape must expose games_rooms_active: " + body);
+        assertTrue(body.contains("games_ws_sessions_active"),
+                "prometheus scrape must expose games_ws_sessions_active: " + body);
     }
 
     @Test

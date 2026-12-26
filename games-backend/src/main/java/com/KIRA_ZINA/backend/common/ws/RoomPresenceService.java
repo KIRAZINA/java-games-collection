@@ -2,8 +2,11 @@ package com.KIRA_ZINA.backend.common.ws;
 
 import com.KIRA_ZINA.backend.common.GameRoomService;
 import com.KIRA_ZINA.backend.config.StompAuthChannelInterceptor;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
@@ -57,6 +60,23 @@ public class RoomPresenceService {
         this.roomEventPublisher = roomEventPublisher;
         this.taskScheduler = taskScheduler;
         this.disconnectGraceMs = Math.max(0, disconnectGraceMs);
+    }
+
+    /**
+     * Optional MeterRegistry: registered as a setter (not constructor param) so the
+     * existing 4-arg test constructor stays unchanged and no dependency cycle is
+     * added to the GameRoomService -> RoomPresenceService edge.
+     */
+    private MeterRegistry meterRegistry;
+
+    @Autowired(required = false)
+    public void setMeterRegistry(MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
+        if (meterRegistry != null) {
+            Gauge.builder("games.ws.sessions.active", this, RoomPresenceService::activeSessionCount)
+                    .description("Active STOMP WebSocket sessions tracked on this instance")
+                    .register(meterRegistry);
+        }
     }
 
     @EventListener

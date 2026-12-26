@@ -4,6 +4,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
 
@@ -21,10 +23,17 @@ public class RoomEventPublisher {
     public static final String ROOM_TOPIC_PREFIX = "/topic/rooms/";
 
     private final RoomEventBus eventBus;
+    /** Null in hand-constructed instances (unit tests); set by Spring in the app. */
+    private final MeterRegistry meterRegistry;
 
     @Autowired
-    public RoomEventPublisher(RoomEventBus eventBus) {
+    public RoomEventPublisher(RoomEventBus eventBus, MeterRegistry meterRegistry) {
         this.eventBus = eventBus;
+        this.meterRegistry = meterRegistry;
+    }
+
+    public RoomEventPublisher(RoomEventBus eventBus) {
+        this(eventBus, null);
     }
 
     /**
@@ -46,6 +55,13 @@ public class RoomEventPublisher {
         try {
             RoomEvent event = new RoomEvent(type, roomId, Instant.now(), payload);
             eventBus.publish(event);
+            if (meterRegistry != null) {
+                Counter.builder("games.ws.events.published")
+                        .description("Room events published to the STOMP/Redis event bus")
+                        .tag("type", type == null ? "UNKNOWN" : type)
+                        .register(meterRegistry)
+                        .increment();
+            }
         } catch (Exception e) {
             // A broken/slow subscriber or bus must never fail the REST mutation
             // that triggered the broadcast.
