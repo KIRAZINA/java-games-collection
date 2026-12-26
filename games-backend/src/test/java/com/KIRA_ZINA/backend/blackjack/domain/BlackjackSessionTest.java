@@ -3,6 +3,7 @@ package com.KIRA_ZINA.backend.blackjack.domain;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -357,6 +358,18 @@ class BlackjackSessionTest {
             var t2 = session.lastTouched();
             assertThat(t2).isAfter(t1);
         }
+
+        @Test
+        @DisplayName("passive state() read does not advance lastTouched")
+        void stateReadDoesNotAdvanceLastTouched() throws InterruptedException {
+            BlackjackSession session = session(100.0);
+            var before = session.lastTouched();
+
+            Thread.sleep(2);
+            session.state();
+
+            assertThat(session.lastTouched()).isEqualTo(before);
+        }
     }
 
     // ============================================================ Full round lifecycle
@@ -475,12 +488,43 @@ class BlackjackSessionTest {
     class Notifications {
 
         @Test
-        @DisplayName("state returns empty notifications list after first read")
-        void notificationsDrainedOnRead() {
+        @DisplayName("state returns empty notifications list after a clean startRound")
+        void noNotificationsAfterCleanStartRound() {
             BlackjackSession session = session(100.0);
             session.startRound();
             BlackjackState first = session.state();
             assertThat(first.notifications()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("state() returns pending notifications without draining them")
+        void statePreservesPendingNotifications() {
+            BlackjackSession session = session(100.0);
+            session.startRound();
+            queueNotification(session, "Blackjack! You win 3:2!");
+
+            BlackjackState firstRead = session.state();
+            BlackjackState secondRead = session.state();
+
+            assertThat(firstRead.notifications()).containsExactly("Blackjack! You win 3:2!");
+            assertThat(secondRead.notifications()).containsExactly("Blackjack! You win 3:2!");
+        }
+
+        @Test
+        @DisplayName("mutating action returns notifications and drains them for later reads")
+        void mutatingActionDrainsNotifications() {
+            BlackjackSession session = session(100.0);
+            session.startRound();
+            setupDeck(session,
+                    new Card(Suit.HEARTS, Rank.ACE),
+                    new Card(Suit.CLUBS, Rank.KING),
+                    new Card(Suit.DIAMONDS, Rank.FIVE),
+                    new Card(Suit.SPADES, Rank.NINE));
+
+            BlackjackState actionState = session.placeBet(10.0);
+
+            assertThat(actionState.notifications()).anyMatch(msg -> msg.contains("Blackjack"));
+            assertThat(session.state().notifications()).isEmpty();
         }
 
         @Test
@@ -740,6 +784,17 @@ class BlackjackSessionTest {
 
     private static BlackjackSession session(double balance) {
         return new BlackjackSession("test-session", balance, DealerDifficulty.BASIC);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void queueNotification(BlackjackSession session, String message) {
+        try {
+            java.lang.reflect.Field notificationsField = BlackjackSession.class.getDeclaredField("notifications");
+            notificationsField.setAccessible(true);
+            ((List<String>) notificationsField.get(session)).add(message);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private static void setupDeck(BlackjackSession session, Card... topCards) {

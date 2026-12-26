@@ -371,6 +371,35 @@ class MinesweeperSessionTest {
         }
     }
 
+    @Nested
+    @DisplayName("Read-Only State")
+    class ReadOnlyState {
+
+        @Test
+        @DisplayName("state() read does not advance lastTouched")
+        void stateReadDoesNotAdvanceLastTouched() throws InterruptedException {
+            MinesweeperSession session = new MinesweeperSession("read-only", 9, 9, 10);
+            var before = session.lastTouched();
+
+            Thread.sleep(2);
+            session.state();
+
+            assertThat(session.lastTouched()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("open() mutation still advances lastTouched")
+        void openAdvancesLastTouched() throws InterruptedException {
+            MinesweeperSession session = new MinesweeperSession("mutating", 9, 9, 10);
+            var before = session.lastTouched();
+
+            Thread.sleep(2);
+            session.open(0, 0);
+
+            assertThat(session.lastTouched()).isAfter(before);
+        }
+    }
+
     // ====================================================== Helpers
 
     private MinesweeperCellView cellAt(MinesweeperState state, int row, int col) {

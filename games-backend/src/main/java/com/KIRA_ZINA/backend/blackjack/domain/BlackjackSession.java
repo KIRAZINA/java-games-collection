@@ -49,7 +49,7 @@ public final class BlackjackSession {
             addNotification("Balance depleted. Skipping hand... Balance refilled to $"
                     + String.format("%.0f", INITIAL_BALANCE) + "! You can now bet again.");
             touch();
-            return snapshot();
+            return snapshot(true);
         }
 
         phase = RoundPhase.BETTING;
@@ -58,7 +58,7 @@ public final class BlackjackSession {
         }
         deck.shuffle();
         touch();
-        return snapshot();
+        return snapshot(true);
     }
 
     public synchronized BlackjackState placeBet(double amount) {
@@ -83,7 +83,7 @@ public final class BlackjackSession {
         }
 
         touch();
-        return snapshot();
+        return snapshot(true);
     }
 
     public synchronized BlackjackState hit() {
@@ -101,7 +101,7 @@ public final class BlackjackSession {
         }
 
         touch();
-        return snapshot();
+        return snapshot(true);
     }
 
     public synchronized BlackjackState stand() {
@@ -115,12 +115,11 @@ public final class BlackjackSession {
         }
         settleRound();
         touch();
-        return snapshot();
+        return snapshot(true);
     }
 
     public synchronized BlackjackState state() {
-        touch();
-        return snapshot();
+        return snapshot(false);
     }
 
     public synchronized void close() {
@@ -163,14 +162,16 @@ public final class BlackjackSession {
         phase = RoundPhase.ROUND_OVER;
     }
 
-    private BlackjackState snapshot() {
+    private BlackjackState snapshot(boolean drainNotifications) {
         boolean revealDealerHand = phase == RoundPhase.ROUND_OVER || phase == RoundPhase.SESSION_CLOSED;
         List<Card> dealerCards = revealDealerHand || dealerHand.cards().isEmpty()
                 ? dealerHand.cards()
                 : List.of(dealerHand.cards().get(0));
         Integer dealerValue = revealDealerHand ? dealerHand.value() : null;
         List<String> snapshotNotifications = List.copyOf(notifications);
-        notifications.clear();
+        if (drainNotifications) {
+            notifications.clear();
+        }
         return new BlackjackState(
                 id,
                 phase,

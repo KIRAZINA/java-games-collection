@@ -71,7 +71,6 @@ public final class Game2048Session {
     }
 
     public synchronized Game2048State state() {
-        touch();
         return snapshot();
     }
 

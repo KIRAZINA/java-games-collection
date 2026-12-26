@@ -112,7 +112,6 @@ public final class MinesweeperSession {
     }
 
     public synchronized MinesweeperState state() {
-        touch();
         return snapshot();
     }
 

@@ -388,6 +388,35 @@ class Game2048SessionTest {
         }
     }
 
+    @Nested
+    @DisplayName("Read-Only State")
+    class ReadOnlyState {
+
+        @Test
+        @DisplayName("state() read does not advance lastTouched")
+        void stateReadDoesNotAdvanceLastTouched() throws InterruptedException {
+            Game2048Session session = session();
+            var before = session.lastTouched();
+
+            Thread.sleep(2);
+            session.state();
+
+            assertThat(session.lastTouched()).isEqualTo(before);
+        }
+
+        @Test
+        @DisplayName("move() mutation still advances lastTouched")
+        void moveAdvancesLastTouched() throws InterruptedException {
+            Game2048Session session = session();
+            var before = session.lastTouched();
+
+            Thread.sleep(2);
+            session.move(MoveDirection.LEFT);
+
+            assertThat(session.lastTouched()).isAfter(before);
+        }
+    }
+
     // ====================================================== Helpers
 
     private static Game2048Session session() {
