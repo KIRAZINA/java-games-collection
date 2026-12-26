@@ -97,9 +97,10 @@ class BlackjackSessionTest {
             assertThat(state.balance()).isEqualTo(90.0);
             assertThat(state.currentBet()).isEqualTo(10.0);
             assertThat(state.phase()).isEqualTo(RoundPhase.PLAYER_TURN);
-            // Player dealt 2 cards; dealer shows at least 1 (hidden until stand)
+            // Player dealt 2 cards; dealer hole card stays hidden until ROUND_OVER
             assertThat(state.playerCards()).hasSize(2);
-            assertThat(state.dealerCards()).hasSizeBetween(1, 2);
+            assertThat(state.dealerCards()).hasSize(1);
+            assertThat(state.dealerValue()).isNull();
         }
 
         @Test
@@ -206,7 +207,8 @@ class BlackjackSessionTest {
             assertThat(settled.phase()).isEqualTo(RoundPhase.ROUND_OVER);
             assertThat(settled.winner()).isEqualTo(RoundWinner.PLAYER);
             assertThat(settled.currentBet()).isZero();
-            assertThat(settled.dealerValue()).isNotNull();
+            assertThat(settled.dealerCards()).hasSize(2);
+            assertThat(settled.dealerValue()).isEqualTo(17);
 
             // Balance math: started 100, bet 10 → 90 during play, PLAYER win pays 2x → 90 + 20 = 110
             assertThat(settled.balance()).isEqualTo(110.0);
@@ -610,13 +612,19 @@ class BlackjackSessionTest {
             session.placeBet(10.0);
             BlackjackState afterHit1 = session.hit(); // card 3
             assertThat(afterHit1.phase()).isEqualTo(RoundPhase.PLAYER_TURN);
+            assertThat(afterHit1.dealerCards()).hasSize(1);
+            assertThat(afterHit1.dealerValue()).isNull();
             BlackjackState afterHit2 = session.hit(); // card 4
             assertThat(afterHit2.phase()).isEqualTo(RoundPhase.PLAYER_TURN);
+            assertThat(afterHit2.dealerCards()).hasSize(1);
+            assertThat(afterHit2.dealerValue()).isNull();
             BlackjackState afterHit3 = session.hit(); // card 5 → Charlie!
             assertThat(afterHit3.phase()).isEqualTo(RoundPhase.ROUND_OVER);
             assertThat(afterHit3.winner()).isEqualTo(RoundWinner.PLAYER);
             assertThat(afterHit3.balance()).isEqualTo(110.0); // 90 + 10*2
             assertThat(afterHit3.notifications()).anyMatch(msg -> msg.contains("Charlie"));
+            assertThat(afterHit3.dealerCards()).hasSize(2);
+            assertThat(afterHit3.dealerValue()).isEqualTo(14);
         }
 
         @Test
@@ -640,6 +648,91 @@ class BlackjackSessionTest {
             BlackjackState afterHit3 = session.hit();
             assertThat(afterHit3.phase()).isEqualTo(RoundPhase.ROUND_OVER);
             assertThat(afterHit3.winner()).isEqualTo(RoundWinner.DEALER); // bust → dealer wins
+            assertThat(afterHit3.dealerCards()).hasSize(2);
+            assertThat(afterHit3.dealerValue()).isEqualTo(5);
+        }
+    }
+
+    // ============================================================ Dealer Hole-Card Masking
+
+    @Nested
+    @DisplayName("Dealer Hole-Card Masking")
+    class DealerHoleCardMasking {
+
+        @Test
+        @DisplayName("placeBet response hides the dealer hole card while in PLAYER_TURN")
+        void placeBetHidesDealerHoleCard() {
+            BlackjackSession session = session(100.0);
+            session.startRound();
+            setupDeck(session,
+                    new Card(Suit.HEARTS, Rank.FIVE),
+                    new Card(Suit.CLUBS, Rank.NINE),
+                    new Card(Suit.DIAMONDS, Rank.SIX),
+                    new Card(Suit.SPADES, Rank.EIGHT));
+            BlackjackState state = session.placeBet(10.0);
+
+            assertThat(state.phase()).isEqualTo(RoundPhase.PLAYER_TURN);
+            assertThat(state.dealerCards()).hasSize(1);
+            assertThat(state.dealerCards().get(0)).isEqualTo(new Card(Suit.DIAMONDS, Rank.SIX));
+            assertThat(state.dealerValue()).isNull();
+        }
+
+        @Test
+        @DisplayName("hit response hides the dealer hole card while still in PLAYER_TURN")
+        void hitHidesDealerHoleCard() {
+            BlackjackSession session = session(100.0);
+            session.startRound();
+            setupDeck(session,
+                    new Card(Suit.HEARTS, Rank.FIVE),
+                    new Card(Suit.CLUBS, Rank.NINE),
+                    new Card(Suit.DIAMONDS, Rank.SIX),
+                    new Card(Suit.SPADES, Rank.EIGHT),
+                    new Card(Suit.HEARTS, Rank.TWO));
+            session.placeBet(10.0);
+            BlackjackState state = session.hit();
+
+            assertThat(state.phase()).isEqualTo(RoundPhase.PLAYER_TURN);
+            assertThat(state.playerValue()).isEqualTo(16);
+            assertThat(state.dealerCards()).hasSize(1);
+            assertThat(state.dealerValue()).isNull();
+        }
+
+        @Test
+        @DisplayName("bust reveals the full dealer hand and value")
+        void bustRevealsDealerHand() {
+            BlackjackSession session = session(100.0);
+            session.startRound();
+            setupDeck(session,
+                    new Card(Suit.HEARTS, Rank.TEN),
+                    new Card(Suit.CLUBS, Rank.SIX),
+                    new Card(Suit.DIAMONDS, Rank.TWO),
+                    new Card(Suit.SPADES, Rank.THREE),
+                    new Card(Suit.HEARTS, Rank.KING));
+            session.placeBet(10.0);
+            BlackjackState state = session.hit();
+
+            assertThat(state.phase()).isEqualTo(RoundPhase.ROUND_OVER);
+            assertThat(state.winner()).isEqualTo(RoundWinner.DEALER);
+            assertThat(state.dealerCards()).hasSize(2);
+            assertThat(state.dealerValue()).isEqualTo(5);
+        }
+
+        @Test
+        @DisplayName("natural blackjack reveals the full dealer hand and value")
+        void naturalBlackjackRevealsDealerHand() {
+            BlackjackSession session = session(100.0);
+            session.startRound();
+            setupDeck(session,
+                    new Card(Suit.HEARTS, Rank.ACE),
+                    new Card(Suit.CLUBS, Rank.KING),
+                    new Card(Suit.DIAMONDS, Rank.FIVE),
+                    new Card(Suit.SPADES, Rank.NINE));
+            BlackjackState state = session.placeBet(10.0);
+
+            assertThat(state.phase()).isEqualTo(RoundPhase.ROUND_OVER);
+            assertThat(state.winner()).isEqualTo(RoundWinner.PLAYER);
+            assertThat(state.dealerCards()).hasSize(2);
+            assertThat(state.dealerValue()).isEqualTo(14);
         }
     }
 

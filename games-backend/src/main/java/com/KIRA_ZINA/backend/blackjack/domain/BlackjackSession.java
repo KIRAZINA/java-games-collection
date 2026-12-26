@@ -49,7 +49,7 @@ public final class BlackjackSession {
             addNotification("Balance depleted. Skipping hand... Balance refilled to $"
                     + String.format("%.0f", INITIAL_BALANCE) + "! You can now bet again.");
             touch();
-            return snapshot(false);
+            return snapshot();
         }
 
         phase = RoundPhase.BETTING;
@@ -58,7 +58,7 @@ public final class BlackjackSession {
         }
         deck.shuffle();
         touch();
-        return snapshot(false);
+        return snapshot();
     }
 
     public synchronized BlackjackState placeBet(double amount) {
@@ -83,7 +83,7 @@ public final class BlackjackSession {
         }
 
         touch();
-        return snapshot(phase == RoundPhase.ROUND_OVER);
+        return snapshot();
     }
 
     public synchronized BlackjackState hit() {
@@ -101,7 +101,7 @@ public final class BlackjackSession {
         }
 
         touch();
-        return snapshot(true);
+        return snapshot();
     }
 
     public synchronized BlackjackState stand() {
@@ -115,12 +115,12 @@ public final class BlackjackSession {
         }
         settleRound();
         touch();
-        return snapshot(true);
+        return snapshot();
     }
 
     public synchronized BlackjackState state() {
         touch();
-        return snapshot(phase == RoundPhase.ROUND_OVER || phase == RoundPhase.SESSION_CLOSED);
+        return snapshot();
     }
 
     public synchronized void close() {
@@ -163,7 +163,8 @@ public final class BlackjackSession {
         phase = RoundPhase.ROUND_OVER;
     }
 
-    private BlackjackState snapshot(boolean revealDealerHand) {
+    private BlackjackState snapshot() {
+        boolean revealDealerHand = phase == RoundPhase.ROUND_OVER || phase == RoundPhase.SESSION_CLOSED;
         List<Card> dealerCards = revealDealerHand || dealerHand.cards().isEmpty()
                 ? dealerHand.cards()
                 : List.of(dealerHand.cards().get(0));
