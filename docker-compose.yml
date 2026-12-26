@@ -1,16 +1,34 @@
 version: '3.8'
 
 services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: always
+
   backend:
     build:
       context: .
       dockerfile: games-backend/Dockerfile
     restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       # nginx sets X-Forwarded-For/X-Forwarded-Proto when proxying /api/, so
       # trust the proxy hop for per-client rate limiting.
       - GAMES_RATE_LIMIT_TRUST_XFF=true
+      - GAMES_STORAGE=redis
+      - SPRING_DATA_REDIS_HOST=redis
+      - SPRING_DATA_REDIS_PORT=6379
     # Backend port is NOT exposed to the host for security.
     # It is accessed internally by nginx container.
 
@@ -23,3 +41,6 @@ services:
     depends_on:
       - backend
     restart: always
+
+volumes:
+  redis-data:
