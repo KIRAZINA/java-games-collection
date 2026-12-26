@@ -249,20 +249,23 @@ public class GameRoomService {
         if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
     }
 
-    public synchronized void markPlayerReady(String roomId, String playerId) {
+    public void markPlayerReady(String roomId, String playerId) {
         GameRoom room = rooms.get(roomId);
         if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
-        if (room.getPhase() != GameRoom.RoomPhase.LOBBY) {
-            throw new IllegalStateException("Room is not in LOBBY phase");
-        }
-        if (!room.hasPlayer(playerId)) throw new IllegalArgumentException("Player not in room");
+        synchronized (room) {
+            if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            if (room.getPhase() != GameRoom.RoomPhase.LOBBY) {
+                throw new IllegalStateException("Room is not in LOBBY phase");
+            }
+            if (!room.hasPlayer(playerId)) throw new IllegalArgumentException("Player not in room");
 
-        room.markReady(playerId);
-        if (room.allPlayersReady()) {
-            if (room.getSettings().gameType() == GameType.BLACKJACK) {
-                room.startGame();
-            } else {
-                room.startReadyCheck();
+            room.markReady(playerId);
+            if (room.allPlayersReady()) {
+                if (room.getSettings().gameType() == GameType.BLACKJACK) {
+                    room.startGame();
+                } else {
+                    room.startReadyCheck();
+                }
             }
         }
     }

@@ -54,7 +54,7 @@ public final class GameRoom {
     }
 
     public boolean allPlayersReady() {
-        return readyPlayers.size() >= players.size();
+        return !players.isEmpty() && readyPlayers.containsAll(players.keySet());
     }
 
     public synchronized boolean markReady(String playerId) {

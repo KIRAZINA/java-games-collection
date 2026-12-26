@@ -11,8 +11,15 @@ import com.KIRA_ZINA.backend.blackjack.domain.BlackjackState;
 import com.KIRA_ZINA.backend.blackjack.service.BlackjackSessionService;
 import com.KIRA_ZINA.backend.minesweeper.service.MinesweeperSessionService;
 import com.KIRA_ZINA.backend.twentyfortyeight.service.Game2048SessionService;
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -103,6 +110,89 @@ class GameRoomServiceTest {
     }
 
     @Nested
+    @DisplayName("All Players Ready")
+    class AllPlayersReady {
+
+        @Test
+        @DisplayName("empty room is never all-ready")
+        void emptyRoomIsNotAllReady() {
+            GameRoom room = new GameRoom("empty", "Empty", GameSettings.defaultFor(GameType.BLACKJACK), "owner");
+            assertThat(room.allPlayersReady()).isFalse();
+        }
+
+        @Test
+        @DisplayName("stale/non-member ready ID does not satisfy readiness")
+        void staleReadyIdDoesNotCount() throws Exception {
+            GameRoom room = new GameRoom("stale", "Stale", GameSettings.defaultFor(GameType.BLACKJACK), "only");
+            room.addPlayer("only", "Only", false);
+            readyPlayersOf(room).add("stale-non-member");
+
+            assertThat(room.allPlayersReady()).isFalse();
+
+            room.markReady("only");
+            assertThat(room.allPlayersReady()).isTrue();
+        }
+
+        @Test
+        @DisplayName("removing a ready player clears their readiness")
+        void removingReadyPlayerClearsReadiness() {
+            GameRoom room = new GameRoom("removal", "Removal", GameSettings.defaultFor(GameType.BLACKJACK), "solo");
+            room.addPlayer("solo", "Solo", false);
+            room.markReady("solo");
+            assertThat(room.allPlayersReady()).isTrue();
+
+            room.removePlayer("solo");
+
+            assertThat(room.getReadyPlayers()).doesNotContain("solo");
+            assertThat(room.allPlayersReady()).isFalse();
+        }
+    }
+
+    @Nested
+    @DisplayName("Mark Ready Concurrency")
+    class MarkReadyConcurrency {
+
+        @Test
+        @DisplayName("concurrent ready calls for all players start the game exactly once without errors")
+        void concurrentReadyCallsStartOnce() throws Exception {
+            GameSettings settings = GameSettings.defaultFor(GameType.BLACKJACK);
+            GameRoom.RoomSummary created =
+                    roomService.createRoom("concurrent-ready", settings, "ready-a", "Alice");
+            String roomId = created.roomId();
+            List<String> playerIds = List.of("ready-a", "ready-b", "ready-c", "ready-d");
+            for (String id : playerIds.subList(1, playerIds.size())) {
+                roomService.joinRoom(roomId, id, id, null);
+            }
+
+            ExecutorService pool = Executors.newFixedThreadPool(playerIds.size());
+            CyclicBarrier go = new CyclicBarrier(playerIds.size());
+            ConcurrentLinkedQueue<Throwable> unexpected = new ConcurrentLinkedQueue<>();
+            for (String playerId : playerIds) {
+                pool.submit(() -> {
+                    try {
+                        go.await();
+                        roomService.markPlayerReady(roomId, playerId);
+                    } catch (Throwable error) {
+                        unexpected.add(error);
+                    }
+                });
+            }
+            pool.shutdown();
+            assertThat(pool.awaitTermination(30, TimeUnit.SECONDS))
+                    .as("worker threads finish in time")
+                    .isTrue();
+
+            assertThat(unexpected).isEmpty();
+            GameRoom room = roomService.getRoom(roomId).orElseThrow();
+            assertThat(room.getReadyPlayers()).containsExactlyInAnyOrderElementsOf(playerIds);
+            assertThat(room.allPlayersReady()).isTrue();
+            assertThat(room.getPhase()).isEqualTo(GameRoom.RoomPhase.PLAYING);
+            assertThat(room.getGameStartTime()).isPositive();
+            assertThat(roomService.getRoomState(roomId).allPlayersReady()).isTrue();
+        }
+    }
+
+    @Nested
     @DisplayName("Leave Room — Auto-Cleanup")
     class LeaveRoom {
 
@@ -148,5 +238,12 @@ class GameRoomServiceTest {
             boolean removed = roomService.leaveRoom("no-such-player");
             assertThat(removed).isFalse();
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<String> readyPlayersOf(GameRoom room) throws Exception {
+        Field readyField = GameRoom.class.getDeclaredField("readyPlayers");
+        readyField.setAccessible(true);
+        return (Set<String>) readyField.get(room);
     }
 }
