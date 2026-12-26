@@ -11,6 +11,7 @@ import com.KIRA_ZINA.backend.blackjack.domain.BlackjackSession;
 import com.KIRA_ZINA.backend.blackjack.domain.Card;
 import com.KIRA_ZINA.backend.blackjack.domain.Deck;
 import com.KIRA_ZINA.backend.blackjack.domain.Rank;
+import com.KIRA_ZINA.backend.blackjack.domain.RoundPhase;
 import com.KIRA_ZINA.backend.blackjack.domain.Suit;
 import com.KIRA_ZINA.backend.blackjack.service.BlackjackSessionService;
 import com.KIRA_ZINA.backend.common.GameRoomService;
@@ -92,14 +93,14 @@ class RoomOpponentCardsTest {
         registerSession(roomId, "owner-b", sb, bToken);
 
         // both ready -> blackjack room starts PLAYING
-        markReady(roomId, "owner-a", ownerToken);
-        markReady(roomId, "owner-b", bToken);
+        ownerToken = markReady(roomId, "owner-a", ownerToken);
+        bToken = markReady(roomId, "owner-b", bToken);
 
         placeBet(sa, 10.0);
         placeBet(sb, 10.0);
 
-        JsonNode a = playerByPlayerId(roomId, "owner-a");
-        JsonNode b = playerByPlayerId(roomId, "owner-b");
+        JsonNode a = playerByPlayerId(roomId, "owner-a", ownerToken);
+        JsonNode b = playerByPlayerId(roomId, "owner-b", bToken);
 
         assertLiveBlackjack(a, "owner-a");
         assertLiveBlackjack(b, "owner-b");
@@ -124,16 +125,16 @@ class RoomOpponentCardsTest {
                 new Card(Suit.DIAMONDS, Rank.SIX), new Card(Suit.SPADES, Rank.EIGHT));
         registerSession(roomId, "owner-b", sb, bToken);
 
-        markReady(roomId, "owner-a", ownerToken);
-        markReady(roomId, "owner-b", bToken);
+        ownerToken = markReady(roomId, "owner-a", ownerToken);
+        bToken = markReady(roomId, "owner-b", bToken);
 
         placeBet(sa, 10.0);
         placeBet(sb, 10.0);
         // A commits: dealer plays out and the round settles -> A at ROUND_OVER
         mockMvc.perform(post(String.format(STAND, sa))).andExpect(status().isOk());
 
-        JsonNode a = playerByPlayerId(roomId, "owner-a");
-        JsonNode b = playerByPlayerId(roomId, "owner-b");
+        JsonNode a = playerByPlayerId(roomId, "owner-a", ownerToken);
+        JsonNode b = playerByPlayerId(roomId, "owner-b", bToken);
 
         // A settled: full dealer hand (>= 2) with a numeric dealerValue.
         JsonNode abj = a.get("blackjack");
@@ -181,7 +182,7 @@ class RoomOpponentCardsTest {
         String sessionId = text(session, "sessionId");
         registerSession(roomId, "owner-c", sessionId, token);
 
-        JsonNode p = playerByPlayerId(roomId, "owner-c");
+        JsonNode p = playerByPlayerId(roomId, "owner-c", token);
         assertThat(p.has("metrics")).as("metrics are always present").isTrue();
         assertThat(p.has("blackjack")).as("non-blackjack rooms must omit the blackjack field").isFalse();
     }
@@ -204,10 +205,82 @@ class RoomOpponentCardsTest {
         registerSession(roomId, "owner-b", sb, bToken);
 
         // Neither player has placed a bet: both sessions are still in BETTING.
-        JsonNode a = playerByPlayerId(roomId, "owner-a");
-        JsonNode b = playerByPlayerId(roomId, "owner-b");
+        JsonNode a = playerByPlayerId(roomId, "owner-a", ownerToken);
+        JsonNode b = playerByPlayerId(roomId, "owner-b", bToken);
         assertThat(a.has("blackjack")).as("BETTING session must not expose blackjack cards").isFalse();
         assertThat(b.has("blackjack")).as("BETTING session must not expose blackjack cards").isFalse();
+    }
+
+    @Test
+    @DisplayName("5. Spectator token reads /state and /progress live, hole card stays masked in PLAYER_TURN and DEALER_TURN, no secrets")
+    void spectatorReadsLiveHandWithMaskedHoleCard() throws Exception {
+        JsonNode created = createBlackjackRoom("owner-a", "Owner A");
+        String roomId = text(created, "roomId");
+        String ownerToken = text(created, "playerToken");
+
+        String sa = createBlackjackSession();
+        rigDeck(sa, new Card(Suit.HEARTS, Rank.FIVE), new Card(Suit.CLUBS, Rank.NINE),
+                new Card(Suit.DIAMONDS, Rank.SIX), new Card(Suit.SPADES, Rank.EIGHT));
+        registerSession(roomId, "owner-a", sa, ownerToken);
+
+        String join = joinPlayer(roomId, "owner-b", "Player B");
+        String bToken = joinToken(join);
+        String sb = createBlackjackSession();
+        rigDeck(sb, new Card(Suit.HEARTS, Rank.FIVE), new Card(Suit.CLUBS, Rank.NINE),
+                new Card(Suit.DIAMONDS, Rank.SIX), new Card(Suit.SPADES, Rank.EIGHT));
+        registerSession(roomId, "owner-b", sb, bToken);
+
+        MvcResult spectated = mockMvc.perform(post("/api/rooms/{roomId}/spectate", roomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"spectatorId":"spec-1","spectatorName":"Spec One"}"""))
+                .andExpect(status().isOk())
+                .andReturn();
+        String spectatorToken = text(spectated, "playerToken");
+
+        ownerToken = markReady(roomId, "owner-a", ownerToken);
+        bToken = markReady(roomId, "owner-b", bToken);
+        placeBet(sa, 10.0);
+        placeBet(sb, 10.0);
+
+        MvcResult stateResponse = mockMvc.perform(get("/api/rooms/{roomId}/state", roomId)
+                        .header("X-Player-Token", spectatorToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String stateBody = stateResponse.getResponse().getContentAsString();
+        JsonNode state = objectMapperRead(stateBody);
+        JsonNode a = playerByPlayerId(roomId, "owner-a", spectatorToken);
+        JsonNode b = playerByPlayerId(roomId, "owner-b", spectatorToken);
+        assertLiveBlackjack(a, "owner-a");
+        assertLiveBlackjack(b, "owner-b");
+        assertThat(stateBody)
+                .doesNotContain("playerToken")
+                .doesNotContain("passwordHash")
+                .doesNotContain(ownerToken)
+                .doesNotContain(spectatorToken);
+
+        MvcResult progressResponse = mockMvc.perform(get("/api/rooms/{roomId}/progress", roomId)
+                        .header("X-Player-Token", spectatorToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String progressBody = progressResponse.getResponse().getContentAsString();
+        assertThat(objectMapperRead(progressBody).get("players").size()).isEqualTo(2);
+        assertThat(progressBody)
+                .doesNotContain("playerToken")
+                .doesNotContain("passwordHash")
+                .doesNotContain(ownerToken)
+                .doesNotContain(spectatorToken);
+        assertThat(state.get("players").size()).isEqualTo(2);
+
+        // Force a live session into DEALER_TURN (real turn resolution is
+        // synchronous): the dealer's 2-card hand must still project as a
+        // single face-up card with dealerValue null for the spectator.
+        setSessionPhase(sa, RoundPhase.DEALER_TURN);
+        JsonNode dealerTurn = playerByPlayerId(roomId, "owner-a", spectatorToken).get("blackjack");
+        assertThat(dealerTurn.get("phase").asText()).isEqualTo("DEALER_TURN");
+        assertThat(dealerTurn.get("playerCards").size()).isEqualTo(2);
+        assertThat(dealerTurn.get("dealerCards").size()).isEqualTo(1);
+        assertThat(dealerTurn.get("dealerValue").isNull()).isTrue();
     }
 
     // ── assertion helpers ────────────────────────────────────────────────────
@@ -277,13 +350,28 @@ class RoomOpponentCardsTest {
                 .andExpect(status().isCreated());
     }
 
-    private void markReady(String roomId, String playerId, String token) throws Exception {
-        mockMvc.perform(post(String.format(READY, roomId))
+    private String markReady(String roomId, String playerId, String token) throws Exception {
+        MvcResult result = mockMvc.perform(post(String.format(READY, roomId))
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("X-Player-Token", token)
                         .content("""
                                 {"playerId":"%s"}""".formatted(playerId)))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andReturn();
+        return text(result, "playerToken");
+    }
+
+    private void setSessionPhase(String sessionId, RoundPhase phase) throws Exception {
+        Field sessionsField = BlackjackSessionService.class.getDeclaredField("sessions");
+        sessionsField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, BlackjackSession> sessions =
+                (Map<String, BlackjackSession>) sessionsField.get(blackjackSessionService);
+        BlackjackSession session = sessions.get(sessionId);
+        if (session == null) throw new IllegalStateException("session not found: " + sessionId);
+        Field phaseField = BlackjackSession.class.getDeclaredField("phase");
+        phaseField.setAccessible(true);
+        phaseField.set(session, phase);
     }
 
     private String createBlackjackSession() throws Exception {
@@ -331,8 +419,9 @@ class RoomOpponentCardsTest {
 
     // ── parsing helpers ──────────────────────────────────────────────────────
 
-    private JsonNode playerByPlayerId(String roomId, String playerId) throws Exception {
-        MvcResult result = mockMvc.perform(get("/api/rooms/{roomId}/state", roomId))
+    private JsonNode playerByPlayerId(String roomId, String playerId, String token) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/rooms/{roomId}/state", roomId)
+                        .header("X-Player-Token", token))
                 .andExpect(status().isOk())
                 .andReturn();
         JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());

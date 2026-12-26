@@ -432,13 +432,86 @@ class PlayerTokenTest {
     // ============================================================ Unprotected endpoints
 
     @Test
-    @DisplayName("20. GET /{roomId}/state and /{roomId}/progress require no token")
-    void stateAndProgressUnprotected() throws Exception {
-        String roomId = roomId(createRoom("open-20", "Open Twenty", "Open State"));
-        mockMvc.perform(get("/api/rooms/{roomId}/state", roomId))
-                .andExpect(status().isOk());
-        mockMvc.perform(get("/api/rooms/{roomId}/progress", roomId))
-                .andExpect(status().isOk());
+    @DisplayName("20. GET /{roomId}/state and /{roomId}/progress require a valid player or spectator token")
+    void stateAndProgressRequireMemberToken() throws Exception {
+        MvcResult created = createRoom("open-20", "Open Twenty", "Open State");
+        String roomId = roomId(created);
+        String ownerToken = playerToken(created);
+        MvcResult spectated = mockMvc.perform(post("/api/rooms/{roomId}/spectate", roomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"spectatorId":"open-20-spec","spectatorName":"Open Spec"}"""))
+                .andExpect(status().isOk())
+                .andReturn();
+        String spectatorToken = playerToken(spectated);
+
+        for (String path : java.util.List.of("/state", "/progress")) {
+            mockMvc.perform(get("/api/rooms/{roomId}" + path, roomId))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.status").value(403));
+            mockMvc.perform(get("/api/rooms/{roomId}" + path, roomId)
+                            .header(TOKEN_HEADER, ""))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(get("/api/rooms/{roomId}" + path, roomId)
+                            .header(TOKEN_HEADER, "wrong-token"))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(get("/api/rooms/{roomId}" + path, roomId)
+                            .header(TOKEN_HEADER, ownerToken))
+                    .andExpect(status().isOk());
+            mockMvc.perform(get("/api/rooms/{roomId}" + path, roomId)
+                            .header(TOKEN_HEADER, spectatorToken))
+                    .andExpect(status().isOk());
+        }
+
+        mockMvc.perform(get("/api/rooms/{roomId}/state", "no-such-room")
+                        .header(TOKEN_HEADER, ownerToken))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("26. Room state/progress responses never expose playerToken or passwordHash")
+    void stateAndProgressNeverExposeSecrets() throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/rooms")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "roomName":"Secret Guard Room",
+                                    "gameType":"MINESWEEPER",
+                                    "settings":{
+                                        "gameType":"MINESWEEPER",
+                                        "settings":{"rows":9,"cols":9,"mines":10},
+                                        "passwordProtected":true,
+                                        "passwordHash":"super-secret-password",
+                                        "allowBots":false,
+                                        "maxPlayers":2,
+                                        "timeLimitSeconds":60,
+                                        "isSinglePlayer":false
+                                    },
+                                    "ownerId":"secret-owner",
+                                    "ownerName":"Secret Owner"
+                                }"""))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String roomId = roomId(created);
+        String token = playerToken(created);
+
+        String stateBody = mockMvc.perform(get("/api/rooms/{roomId}/state", roomId)
+                        .header(TOKEN_HEADER, token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String progressBody = mockMvc.perform(get("/api/rooms/{roomId}/progress", roomId)
+                        .header(TOKEN_HEADER, token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        for (String body : java.util.List.of(stateBody, progressBody)) {
+            assertThat(body)
+                    .doesNotContain("playerToken")
+                    .doesNotContain(token)
+                    .doesNotContain("passwordHash")
+                    .doesNotContain("super-secret-password")
+                    .doesNotContain("passwordProtected");
+        }
     }
 
     @Test

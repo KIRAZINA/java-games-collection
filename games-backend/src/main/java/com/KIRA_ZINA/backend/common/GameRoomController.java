@@ -106,12 +106,18 @@ public class GameRoomController {
     }
 
     @GetMapping("/{roomId}/state")
-    public RoomStateResponse getRoomState(@PathVariable("roomId") String roomId) {
+    public RoomStateResponse getRoomState(
+            @PathVariable("roomId") String roomId,
+            @RequestHeader(value = "X-Player-Token", required = false) String playerToken) {
+        roomService.verifyRoomMemberToken(roomId, playerToken);
         return roomService.getRoomState(roomId);
     }
 
     @GetMapping("/{roomId}/progress")
-    public RoomProgressResponse getRoomProgress(@PathVariable("roomId") String roomId) {
+    public RoomProgressResponse getRoomProgress(
+            @PathVariable("roomId") String roomId,
+            @RequestHeader(value = "X-Player-Token", required = false) String playerToken) {
+        roomService.verifyRoomMemberToken(roomId, playerToken);
         return roomService.getRoomProgress(roomId);
     }
 

@@ -102,12 +102,14 @@ class GameRoomExtractionLoggingTest {
                             .content("{\"playerId\":\"xl-owner-a\",\"sessionId\":\"missing-session-xyz\"}"))
                     .andExpect(status().isCreated());
 
-            mockMvc.perform(get("/api/rooms/" + roomId + "/state"))
+            mockMvc.perform(get("/api/rooms/" + roomId + "/state")
+                            .header("X-Player-Token", token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.players[0].playerId").value("xl-owner-a"))
                     .andExpect(jsonPath("$.players[0].metrics.error").value("Session not found"));
 
-            mockMvc.perform(get("/api/rooms/" + roomId + "/progress"))
+            mockMvc.perform(get("/api/rooms/" + roomId + "/progress")
+                            .header("X-Player-Token", token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.players[0].playerId").value("xl-owner-a"))
                     .andExpect(jsonPath("$.players[0].gameOver").value(true))
@@ -168,7 +170,8 @@ class GameRoomExtractionLoggingTest {
             deckField.setAccessible(true);
             deckField.set(session, null);
 
-            mockMvc.perform(get("/api/rooms/" + roomId + "/state"))
+            mockMvc.perform(get("/api/rooms/" + roomId + "/state")
+                            .header("X-Player-Token", token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.players[0].playerId").value("xl-owner-b"))
                     .andExpect(jsonPath("$.players[0].metrics.error").value("Session not found"));

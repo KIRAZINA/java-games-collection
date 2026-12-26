@@ -810,7 +810,8 @@ class GamesBackendIntegrationTest {
                     .andExpect(status().isCreated());
 
             // Both players now have registered sessions — progress shows 2 entries
-            mockMvc.perform(get("/api/rooms/{roomId}/progress", roomId))
+            mockMvc.perform(get("/api/rooms/{roomId}/progress", roomId)
+                            .header("X-Player-Token", playerToken(roomCreated)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.roomPhase").value("LOBBY"))
                     .andExpect(jsonPath("$.players", hasSize(2)));

@@ -99,12 +99,14 @@ class RoomWinnerExposureTest {
 
         // Owner alone satisfies allPlayersReady() -> READY_CHECK (3s) ->
         // PLAYING -> settle after the 1s limit.
-        mockMvc.perform(post("/api/rooms/{roomId}/ready", roomId)
+        MvcResult ready = mockMvc.perform(post("/api/rooms/{roomId}/ready", roomId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("X-Player-Token", token)
                         .content("""
                                 {"playerId":"winner-owner"}"""))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andReturn();
+        String readyToken = text(ready, "playerToken");
 
         // No polling from this assertion: wait for the scheduler-driven settle
         Awaitility.await()
@@ -114,7 +116,8 @@ class RoomWinnerExposureTest {
                         .map(r -> r.getPhase() == GameRoom.RoomPhase.GAME_OVER)
                         .orElse(false));
 
-        mockMvc.perform(get("/api/rooms/{roomId}/state", roomId))
+        mockMvc.perform(get("/api/rooms/{roomId}/state", roomId)
+                        .header("X-Player-Token", readyToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.roomPhase").value("GAME_OVER"))
                 .andExpect(jsonPath("$.winnerId").value("winner-owner"))
@@ -122,7 +125,8 @@ class RoomWinnerExposureTest {
                 .andExpect(jsonPath("$.winnerScore").value(0));
 
         // The name the UI shows next to the winner comes from the same payload
-        mockMvc.perform(get("/api/rooms/{roomId}/state", roomId))
+        mockMvc.perform(get("/api/rooms/{roomId}/state", roomId)
+                        .header("X-Player-Token", readyToken))
                 .andExpect(jsonPath("$.players[0].playerId").value("winner-owner"))
                 .andExpect(jsonPath("$.players[0].playerName").value("Winner Owner"));
     }
@@ -151,8 +155,10 @@ class RoomWinnerExposureTest {
                 .andExpect(status().isCreated())
                 .andReturn();
         String roomId = text(created, "roomId");
+        String token = text(created, "playerToken");
 
-        mockMvc.perform(get("/api/rooms/{roomId}/state", roomId))
+        mockMvc.perform(get("/api/rooms/{roomId}/state", roomId)
+                        .header("X-Player-Token", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.roomPhase").value("LOBBY"))
                 .andExpect(jsonPath("$.winnerId").value(org.hamcrest.Matchers.nullValue()))

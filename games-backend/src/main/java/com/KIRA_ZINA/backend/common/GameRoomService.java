@@ -740,6 +740,24 @@ public class GameRoomService {
         }
     }
 
+    /**
+     * Verifies that the caller holds any current member token (player or
+     * spectator) for the room, so room-state reads are only visible to
+     * authenticated members while spectators remain party to updates.
+     */
+    public void verifyRoomMemberToken(String roomId, String providedToken) {
+        GameRoom room = rooms.get(roomId);
+        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        if (providedToken == null || providedToken.isBlank()) {
+            throw new SecurityException(PLAYER_TOKEN_FAILURE_MESSAGE);
+        }
+        Map<String, String> tokens = playerTokens.get(roomId);
+        if (tokens != null && tokens.values().stream().anyMatch(providedToken::equals)) {
+            return;
+        }
+        throw new SecurityException(PLAYER_TOKEN_FAILURE_MESSAGE);
+    }
+
     public void verifyPlayerTokenForPlayer(String playerId, String providedToken) {
         if (providedToken != null && !providedToken.isBlank()) {
             for (Map<String, String> tokens : playerTokens.values()) {
