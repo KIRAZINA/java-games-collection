@@ -26,8 +26,6 @@ public final class GameRoom {
     private volatile long gameStartTime;
     private Instant createdAt = Instant.now();
     private volatile Instant lastActivity = Instant.now();
-    private Object gameSession;
-    private String gameSessionId;
     private volatile String winnerId;
     private volatile int winnerScore;
 
@@ -45,8 +43,6 @@ public final class GameRoom {
     public RoomPhase getPhase() { return phase; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getLastActivity() { return lastActivity; }
-    public Object getGameSession() { return gameSession; }
-    public String getGameSessionId() { return gameSessionId; }
     public long getGameStartTime() { return gameStartTime; }
     public long getReadyCheckStartTime() { return readyCheckStartTime; }
     public String getWinnerId() { return winnerId; }
@@ -86,12 +82,6 @@ public final class GameRoom {
         this.phase = RoomPhase.GAME_OVER;
         this.winnerId = winnerId;
         this.winnerScore = winnerScore;
-        touch();
-    }
-
-    public void setGameSession(Object gameSession, String gameSessionId) {
-        this.gameSession = gameSession;
-        this.gameSessionId = gameSessionId;
         touch();
     }
 

@@ -20,7 +20,6 @@ public class IdempotencyService {
     private static final long PENDING_TIMEOUT_MS = 5000L;
 
     private final ConcurrentHashMap<String, Reservation> store = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, String> pendingLocks = new ConcurrentHashMap<>();
 
     private static class Reservation {
         final String state; // "PENDING" or "COMPLETED"

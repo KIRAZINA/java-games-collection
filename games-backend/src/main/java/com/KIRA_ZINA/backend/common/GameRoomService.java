@@ -582,21 +582,6 @@ public class GameRoomService {
         return new PlayerProgress(playerId, playerName, 0, 0, true, false, 0, 0, "", 0, 0, false);
     }
 
-    public void setGameSession(String roomId, Object gameSession, String gameSessionId) {
-        GameRoom room = rooms.get(roomId);
-        if (room != null) room.setGameSession(gameSession, gameSessionId);
-    }
-
-    public Object getGameSession(String roomId) {
-        GameRoom room = rooms.get(roomId);
-        return room != null ? room.getGameSession() : null;
-    }
-
-    public String getGameSessionId(String roomId) {
-        GameRoom room = rooms.get(roomId);
-        return room != null ? room.getGameSessionId() : null;
-    }
-
     public String getRoomForPlayer(String playerId) {
         return playerToRoom.get(playerId);
     }
