@@ -125,6 +125,58 @@ public final class MinesweeperSession {
         return lastTouched;
     }
 
+    public synchronized MinesweeperPersistenceSnapshot toPersistenceSnapshot() {
+        return new MinesweeperPersistenceSnapshot(
+                id,
+                rows,
+                cols,
+                totalMines,
+                mines.stream().toArray(),
+                List.of(states),
+                gameOver,
+                won,
+                firstClickDone,
+                flagsPlaced,
+                openedCells,
+                boardsCleared,
+                isLocked,
+                lastTouched
+        );
+    }
+
+    public static MinesweeperSession fromPersistenceSnapshot(MinesweeperPersistenceSnapshot snapshot) {
+        MinesweeperSession session = new MinesweeperSession(
+                snapshot.id(),
+                snapshot.rows(),
+                snapshot.cols(),
+                snapshot.totalMines()
+        );
+        if (snapshot.mineIndices() != null) {
+            for (int idx : snapshot.mineIndices()) {
+                if (idx >= 0 && idx < snapshot.rows() * snapshot.cols()) {
+                    session.mines.set(idx);
+                }
+            }
+        }
+        if (snapshot.states() != null && snapshot.states().size() == session.states.length) {
+            for (int i = 0; i < session.states.length; i++) {
+                session.states[i] = snapshot.states().get(i);
+            }
+        }
+        session.firstClickDone = snapshot.firstClickDone();
+        if (session.firstClickDone) {
+            session.calculateAdjacentMines();
+        }
+        session.gameOver = snapshot.gameOver();
+        session.won = snapshot.won();
+        session.flagsPlaced = snapshot.flagsPlaced();
+        session.openedCells = snapshot.openedCells();
+        session.boardsCleared = snapshot.boardsCleared();
+        session.isLocked = snapshot.isLocked();
+        session.lastTouched = snapshot.lastTouched() != null ? snapshot.lastTouched() : Instant.now();
+        return session;
+    }
+
     public boolean isLocked() {
         return isLocked;
     }

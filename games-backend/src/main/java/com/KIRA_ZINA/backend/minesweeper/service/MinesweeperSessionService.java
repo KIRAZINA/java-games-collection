@@ -5,9 +5,8 @@ import com.KIRA_ZINA.backend.minesweeper.domain.MinesweeperState;
 import com.KIRA_ZINA.backend.common.exception.ResourceNotFoundException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -15,7 +14,16 @@ import org.springframework.stereotype.Service;
 public class MinesweeperSessionService {
     private static final Duration SESSION_TTL = Duration.ofMinutes(30);
 
-    private final Map<String, MinesweeperSession> sessions = new ConcurrentHashMap<>();
+    private final MinesweeperSessionStore sessionStore;
+
+    public MinesweeperSessionService() {
+        this(new InMemoryMinesweeperSessionStore());
+    }
+
+    @Autowired
+    public MinesweeperSessionService(MinesweeperSessionStore sessionStore) {
+        this.sessionStore = sessionStore != null ? sessionStore : new InMemoryMinesweeperSessionStore();
+    }
 
     public MinesweeperState createSession(Integer rows, Integer cols, Integer mines) {
         String sessionId = UUID.randomUUID().toString();
@@ -25,7 +33,7 @@ public class MinesweeperSessionService {
                 cols == null ? 9 : cols,
                 mines == null ? 10 : mines
         );
-        sessions.put(sessionId, session);
+        sessionStore.save(session);
         return session.state();
     }
 
@@ -34,23 +42,35 @@ public class MinesweeperSessionService {
     }
 
     public MinesweeperState open(String sessionId, int row, int col) {
-        return requireSession(sessionId).open(row, col);
+        MinesweeperSession session = requireSession(sessionId);
+        MinesweeperState state = session.open(row, col);
+        sessionStore.save(session);
+        return state;
     }
 
     public MinesweeperState toggleFlag(String sessionId, int row, int col) {
-        return requireSession(sessionId).toggleFlag(row, col);
+        MinesweeperSession session = requireSession(sessionId);
+        MinesweeperState state = session.toggleFlag(row, col);
+        sessionStore.save(session);
+        return state;
     }
 
     public MinesweeperState reset(String sessionId) {
-        return requireSession(sessionId).reset();
+        MinesweeperSession session = requireSession(sessionId);
+        MinesweeperState state = session.reset();
+        sessionStore.save(session);
+        return state;
     }
 
     public MinesweeperState nextBoard(String sessionId) {
-        return requireSession(sessionId).nextBoard();
+        MinesweeperSession session = requireSession(sessionId);
+        MinesweeperState state = session.nextBoard();
+        sessionStore.save(session);
+        return state;
     }
 
     public void closeSession(String sessionId) {
-        MinesweeperSession session = sessions.remove(sessionId);
+        MinesweeperSession session = sessionStore.delete(sessionId);
         if (session != null) {
             session.close();
         }
@@ -58,12 +78,11 @@ public class MinesweeperSessionService {
 
     @Scheduled(fixedDelayString = "${games.minesweeper.cleanup-delay-ms:60000}")
     public void evictInactiveSessions() {
-        Instant expiresBefore = Instant.now().minus(SESSION_TTL);
-        sessions.entrySet().removeIf(entry -> entry.getValue().lastTouched().isBefore(expiresBefore));
+        sessionStore.evictInactive(Instant.now().minus(SESSION_TTL));
     }
 
     private MinesweeperSession requireSession(String sessionId) {
-        MinesweeperSession session = sessions.get(sessionId);
+        MinesweeperSession session = sessionStore.get(sessionId);
         if (session == null) {
             throw new ResourceNotFoundException("Minesweeper session not found: " + sessionId);
         }

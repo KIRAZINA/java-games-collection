@@ -6,9 +6,8 @@ import com.KIRA_ZINA.backend.blackjack.domain.DealerDifficulty;
 import com.KIRA_ZINA.backend.common.exception.ResourceNotFoundException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -17,7 +16,16 @@ public class BlackjackSessionService {
     private static final double DEFAULT_INITIAL_BALANCE = 100.0;
     private static final Duration SESSION_TTL = Duration.ofMinutes(30);
 
-    private final Map<String, BlackjackSession> sessions = new ConcurrentHashMap<>();
+    private final BlackjackSessionStore sessionStore;
+
+    public BlackjackSessionService() {
+        this(new InMemoryBlackjackSessionStore());
+    }
+
+    @Autowired
+    public BlackjackSessionService(BlackjackSessionStore sessionStore) {
+        this.sessionStore = sessionStore != null ? sessionStore : new InMemoryBlackjackSessionStore();
+    }
 
     public BlackjackState createSession(Double initialBalance, DealerDifficulty difficulty) {
         String sessionId = UUID.randomUUID().toString();
@@ -26,24 +34,36 @@ public class BlackjackSessionService {
                 initialBalance == null ? DEFAULT_INITIAL_BALANCE : initialBalance,
                 difficulty == null ? DealerDifficulty.BASIC : difficulty
         );
-        sessions.put(sessionId, session);
+        sessionStore.save(session);
         return session.state();
     }
 
     public BlackjackState startRound(String sessionId) {
-        return requireSession(sessionId).startRound();
+        BlackjackSession session = requireSession(sessionId);
+        BlackjackState state = session.startRound();
+        sessionStore.save(session);
+        return state;
     }
 
     public BlackjackState placeBet(String sessionId, double amount) {
-        return requireSession(sessionId).placeBet(amount);
+        BlackjackSession session = requireSession(sessionId);
+        BlackjackState state = session.placeBet(amount);
+        sessionStore.save(session);
+        return state;
     }
 
     public BlackjackState hit(String sessionId) {
-        return requireSession(sessionId).hit();
+        BlackjackSession session = requireSession(sessionId);
+        BlackjackState state = session.hit();
+        sessionStore.save(session);
+        return state;
     }
 
     public BlackjackState stand(String sessionId) {
-        return requireSession(sessionId).stand();
+        BlackjackSession session = requireSession(sessionId);
+        BlackjackState state = session.stand();
+        sessionStore.save(session);
+        return state;
     }
 
     public BlackjackState state(String sessionId) {
@@ -51,7 +71,7 @@ public class BlackjackSessionService {
     }
 
     public void closeSession(String sessionId) {
-        BlackjackSession session = sessions.remove(sessionId);
+        BlackjackSession session = sessionStore.delete(sessionId);
         if (session != null) {
             session.close();
         }
@@ -59,12 +79,11 @@ public class BlackjackSessionService {
 
     @Scheduled(fixedDelayString = "${games.blackjack.cleanup-delay-ms:60000}")
     public void evictInactiveSessions() {
-        Instant expiresBefore = Instant.now().minus(SESSION_TTL);
-        sessions.entrySet().removeIf(entry -> entry.getValue().lastTouched().isBefore(expiresBefore));
+        sessionStore.evictInactive(Instant.now().minus(SESSION_TTL));
     }
 
     private BlackjackSession requireSession(String sessionId) {
-        BlackjackSession session = sessions.get(sessionId);
+        BlackjackSession session = sessionStore.get(sessionId);
         if (session == null) {
             throw new ResourceNotFoundException("Blackjack session not found: " + sessionId);
         }

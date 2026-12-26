@@ -1,5 +1,7 @@
 package com.KIRA_ZINA.backend.blackjack.domain;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 public final class Deck {
@@ -32,6 +34,25 @@ public final class Deck {
 
     public int remainingCards() {
         return nextCardIndex;
+    }
+
+    public List<Card> snapshotCards() {
+        return List.copyOf(Arrays.asList(cards));
+    }
+
+    public int nextCardIndex() {
+        return nextCardIndex;
+    }
+
+    public static Deck fromSnapshot(List<Card> savedCards, int savedNextCardIndex) {
+        Deck deck = new Deck();
+        if (savedCards != null && savedCards.size() == deck.cards.length) {
+            for (int i = 0; i < savedCards.size(); i++) {
+                deck.cards[i] = savedCards.get(i);
+            }
+            deck.nextCardIndex = Math.max(0, Math.min(savedNextCardIndex, deck.cards.length));
+        }
+        return deck;
     }
 
     private static Card[] createStandardDeck() {

@@ -86,6 +86,35 @@ public final class Game2048Session {
         return lastTouched;
     }
 
+    public synchronized Game2048PersistenceSnapshot toPersistenceSnapshot() {
+        return new Game2048PersistenceSnapshot(
+                id,
+                cells.clone(),
+                score,
+                gameOver,
+                lastMoveChanged,
+                movesMade,
+                iceBlockCount,
+                lastIceBlockTime,
+                lastTouched
+        );
+    }
+
+    public static Game2048Session fromPersistenceSnapshot(Game2048PersistenceSnapshot snapshot) {
+        Game2048Session session = new Game2048Session(snapshot.id());
+        if (snapshot.cells() != null && snapshot.cells().length == session.cells.length) {
+            System.arraycopy(snapshot.cells(), 0, session.cells, 0, session.cells.length);
+        }
+        session.score = snapshot.score();
+        session.gameOver = snapshot.gameOver();
+        session.lastMoveChanged = snapshot.lastMoveChanged();
+        session.movesMade = snapshot.movesMade();
+        session.iceBlockCount = snapshot.iceBlockCount();
+        session.lastIceBlockTime = snapshot.lastIceBlockTime();
+        session.lastTouched = snapshot.lastTouched() != null ? snapshot.lastTouched() : Instant.now();
+        return session;
+    }
+
     private void injectIceBlocks() {
         long now = System.currentTimeMillis();
         if (lastIceBlockTime == 0) {

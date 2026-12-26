@@ -134,6 +134,47 @@ public final class BlackjackSession {
         return lastTouched;
     }
 
+    public synchronized BlackjackPersistenceSnapshot toPersistenceSnapshot() {
+        return new BlackjackPersistenceSnapshot(
+                id,
+                difficulty,
+                phase,
+                winner,
+                balance,
+                currentBet,
+                playerHand.cards(),
+                dealerHand.cards(),
+                deck != null ? deck.snapshotCards() : List.of(),
+                deck != null ? deck.nextCardIndex() : 0,
+                List.copyOf(notifications),
+                lastTouched
+        );
+    }
+
+    public static BlackjackSession fromPersistenceSnapshot(BlackjackPersistenceSnapshot snapshot) {
+        BlackjackSession session = new BlackjackSession(
+                snapshot.id(),
+                Math.max(MIN_BET, snapshot.balance()),
+                snapshot.difficulty() != null ? snapshot.difficulty() : DealerDifficulty.BASIC
+        );
+        session.balance = snapshot.balance();
+        session.currentBet = snapshot.currentBet();
+        session.phase = snapshot.phase() != null ? snapshot.phase() : RoundPhase.BETTING;
+        session.winner = snapshot.winner() != null ? snapshot.winner() : RoundWinner.NONE;
+        if (snapshot.playerCards() != null) {
+            snapshot.playerCards().forEach(session.playerHand::add);
+        }
+        if (snapshot.dealerCards() != null) {
+            snapshot.dealerCards().forEach(session.dealerHand::add);
+        }
+        session.deck = Deck.fromSnapshot(snapshot.deckCards(), snapshot.nextCardIndex());
+        if (snapshot.notifications() != null) {
+            session.notifications.addAll(snapshot.notifications());
+        }
+        session.lastTouched = snapshot.lastTouched() != null ? snapshot.lastTouched() : Instant.now();
+        return session;
+    }
+
     private void settleRound() {
         int playerValue = playerHand.value();
         int dealerValue = dealerHand.value();

@@ -6,9 +6,8 @@ import com.KIRA_ZINA.backend.twentyfortyeight.domain.MoveDirection;
 import com.KIRA_ZINA.backend.common.exception.ResourceNotFoundException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -16,12 +15,21 @@ import org.springframework.stereotype.Service;
 public class Game2048SessionService {
     private static final Duration SESSION_TTL = Duration.ofMinutes(30);
 
-    private final Map<String, Game2048Session> sessions = new ConcurrentHashMap<>();
+    private final Game2048SessionStore sessionStore;
+
+    public Game2048SessionService() {
+        this(new InMemoryGame2048SessionStore());
+    }
+
+    @Autowired
+    public Game2048SessionService(Game2048SessionStore sessionStore) {
+        this.sessionStore = sessionStore != null ? sessionStore : new InMemoryGame2048SessionStore();
+    }
 
     public Game2048State createSession() {
         String sessionId = UUID.randomUUID().toString();
         Game2048Session session = new Game2048Session(sessionId);
-        sessions.put(sessionId, session);
+        sessionStore.save(session);
         return session.state();
     }
 
@@ -33,15 +41,21 @@ public class Game2048SessionService {
         if (direction == null) {
             throw new IllegalArgumentException("Move direction is required");
         }
-        return requireSession(sessionId).move(direction);
+        Game2048Session session = requireSession(sessionId);
+        Game2048State state = session.move(direction);
+        sessionStore.save(session);
+        return state;
     }
 
     public Game2048State reset(String sessionId) {
-        return requireSession(sessionId).reset();
+        Game2048Session session = requireSession(sessionId);
+        Game2048State state = session.reset();
+        sessionStore.save(session);
+        return state;
     }
 
     public void closeSession(String sessionId) {
-        Game2048Session session = sessions.remove(sessionId);
+        Game2048Session session = sessionStore.delete(sessionId);
         if (session != null) {
             session.close();
         }
@@ -49,12 +63,11 @@ public class Game2048SessionService {
 
     @Scheduled(fixedDelayString = "${games.2048.cleanup-delay-ms:60000}")
     public void evictInactiveSessions() {
-        Instant expiresBefore = Instant.now().minus(SESSION_TTL);
-        sessions.entrySet().removeIf(entry -> entry.getValue().lastTouched().isBefore(expiresBefore));
+        sessionStore.evictInactive(Instant.now().minus(SESSION_TTL));
     }
 
     private Game2048Session requireSession(String sessionId) {
-        Game2048Session session = sessions.get(sessionId);
+        Game2048Session session = sessionStore.get(sessionId);
         if (session == null) {
             throw new ResourceNotFoundException("2048 session not found: " + sessionId);
         }

@@ -900,10 +900,13 @@ class GamesBackendIntegrationTest {
 
     @SuppressWarnings("unchecked")
     private BlackjackSession getSessionFromService(String sessionId) throws Exception {
-        Field sessionsField = BlackjackSessionService.class.getDeclaredField("sessions");
+        Field storeField = BlackjackSessionService.class.getDeclaredField("sessionStore");
+        storeField.setAccessible(true);
+        Object store = storeField.get(blackjackSessionService);
+        Field sessionsField = store.getClass().getDeclaredField("sessions");
         sessionsField.setAccessible(true);
         Map<String, BlackjackSession> sessions =
-                (Map<String, BlackjackSession>) sessionsField.get(blackjackSessionService);
+                (Map<String, BlackjackSession>) sessionsField.get(store);
         return sessions.get(sessionId);
     }
 

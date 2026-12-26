@@ -43,9 +43,12 @@ class RoomPollNotificationTest {
 
     @SuppressWarnings("unchecked")
     private static BlackjackSession onlySession(BlackjackSessionService service) throws Exception {
-        Field sessionsField = BlackjackSessionService.class.getDeclaredField("sessions");
+        Field storeField = BlackjackSessionService.class.getDeclaredField("sessionStore");
+        storeField.setAccessible(true);
+        Object store = storeField.get(service);
+        Field sessionsField = store.getClass().getDeclaredField("sessions");
         sessionsField.setAccessible(true);
-        Map<String, BlackjackSession> sessions = (Map<String, BlackjackSession>) sessionsField.get(service);
+        Map<String, BlackjackSession> sessions = (Map<String, BlackjackSession>) sessionsField.get(store);
         return sessions.values().iterator().next();
     }
 

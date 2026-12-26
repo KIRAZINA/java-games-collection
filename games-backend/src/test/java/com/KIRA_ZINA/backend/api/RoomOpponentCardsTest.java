@@ -362,11 +362,14 @@ class RoomOpponentCardsTest {
     }
 
     private void setSessionPhase(String sessionId, RoundPhase phase) throws Exception {
-        Field sessionsField = BlackjackSessionService.class.getDeclaredField("sessions");
+        Field storeField = BlackjackSessionService.class.getDeclaredField("sessionStore");
+        storeField.setAccessible(true);
+        Object store = storeField.get(blackjackSessionService);
+        Field sessionsField = store.getClass().getDeclaredField("sessions");
         sessionsField.setAccessible(true);
         @SuppressWarnings("unchecked")
         Map<String, BlackjackSession> sessions =
-                (Map<String, BlackjackSession>) sessionsField.get(blackjackSessionService);
+                (Map<String, BlackjackSession>) sessionsField.get(store);
         BlackjackSession session = sessions.get(sessionId);
         if (session == null) throw new IllegalStateException("session not found: " + sessionId);
         Field phaseField = BlackjackSession.class.getDeclaredField("phase");
@@ -394,11 +397,14 @@ class RoomOpponentCardsTest {
     // ── deck rigging (mirrors BlackjackSessionTest.setupDeck) ────────────────
 
     private void rigDeck(String sessionId, Card... topCards) throws Exception {
-        Field sessionsField = BlackjackSessionService.class.getDeclaredField("sessions");
+        Field storeField = BlackjackSessionService.class.getDeclaredField("sessionStore");
+        storeField.setAccessible(true);
+        Object store = storeField.get(blackjackSessionService);
+        Field sessionsField = store.getClass().getDeclaredField("sessions");
         sessionsField.setAccessible(true);
         @SuppressWarnings("unchecked")
         Map<String, BlackjackSession> sessions =
-                (Map<String, BlackjackSession>) sessionsField.get(blackjackSessionService);
+                (Map<String, BlackjackSession>) sessionsField.get(store);
         BlackjackSession session = sessions.get(sessionId);
         if (session == null) throw new IllegalStateException("session not found: " + sessionId);
 

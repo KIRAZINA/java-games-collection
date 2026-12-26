@@ -160,10 +160,13 @@ class GameRoomExtractionLoggingTest {
 
             // Corrupt the live session: nulling the non-final deck field makes
             // snapshot() throw NullPointerException - a non-RNFE failure.
-            Field sessionsField = BlackjackSessionService.class.getDeclaredField("sessions");
+            Field storeField = BlackjackSessionService.class.getDeclaredField("sessionStore");
+            storeField.setAccessible(true);
+            Object store = storeField.get(blackjackSessionService);
+            Field sessionsField = store.getClass().getDeclaredField("sessions");
             sessionsField.setAccessible(true);
             @SuppressWarnings("unchecked")
-            Map<String, Object> sessions = (Map<String, Object>) sessionsField.get(blackjackSessionService);
+            Map<String, Object> sessions = (Map<String, Object>) sessionsField.get(store);
             Object session = sessions.get(sessionId);
             assertNotNull(session, "session must exist before corruption");
             Field deckField = session.getClass().getDeclaredField("deck");

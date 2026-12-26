@@ -77,9 +77,12 @@ public class NonStandardConcurrentTest {
     }
 
     private static void clearSessionMap(Class<?> serviceType, Object service) throws Exception {
-        Field f = serviceType.getDeclaredField("sessions");
+        Field f = serviceType.getDeclaredField("sessionStore");
         f.setAccessible(true);
-        ((Map<?, ?>) f.get(service)).clear();
+        Object store = f.get(service);
+        Field mapField = store.getClass().getDeclaredField("sessions");
+        mapField.setAccessible(true);
+        ((Map<?, ?>) mapField.get(store)).clear();
     }
 
     @SuppressWarnings("unchecked")

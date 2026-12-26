@@ -30,9 +30,11 @@ public final class TestUtils {
     }
 
     public static void resetBlackjackSessions(BlackjackSessionService service) throws Exception {
-        java.lang.reflect.Field f = BlackjackSessionService.class.getDeclaredField("sessions");
+        java.lang.reflect.Field f = BlackjackSessionService.class.getDeclaredField("sessionStore");
         f.setAccessible(true);
-        java.util.Map<?, ?> m = (java.util.Map<?, ?>) f.get(service);
-        m.clear();
+        Object store = f.get(service);
+        if (store instanceof com.KIRA_ZINA.backend.blackjack.service.InMemoryBlackjackSessionStore inMem) {
+            inMem.clear();
+        }
     }
 }
