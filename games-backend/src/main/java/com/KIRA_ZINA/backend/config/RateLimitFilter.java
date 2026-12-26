@@ -14,7 +14,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.net.URI;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,21 +40,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final long bucketIdleMs;
 
     public RateLimitFilter(Environment environment) {
-        this.allowedOrigins.add("http://localhost:5173");
-        this.allowedOrigins.add("http://localhost:3000");
-        // Step 6g F: prefer Spring's relaxed binding (handles
-        // GAMES_CORS_ALLOWED_ORIGINS, games.cors.allowed-origins, and case
-        // variants - Render's key was the property name, which getenv cannot
-        // see); fall back to the raw env var.
-        String envOrigins = environment.getProperty("games.cors.allowed-origins");
-        if (envOrigins == null || envOrigins.isEmpty()) {
-            envOrigins = System.getenv("GAMES_CORS_ALLOWED_ORIGINS");
-        }
-        if (envOrigins != null && !envOrigins.isEmpty()) {
-            for (String origin : envOrigins.split(",")) {
-                allowedOrigins.add(origin.trim());
-            }
-        }
+        // Step 6g F: shared with WebSocketConfig via CorsOrigins so the HTTP
+        // CORS list (relaxed binding + localhost defaults) never drifts from
+        // the WebSocket handshake allow-list.
+        this.allowedOrigins.addAll(CorsOrigins.resolve(environment));
         this.trustXFF = "true".equalsIgnoreCase(
                 System.getProperty("games.rate-limit.trust-forwarded-for",
                         environment.getProperty("games.rate-limit.trust-forwarded-for", "false")));
@@ -85,11 +73,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
 
         String origin = request.getHeader("Origin");
-        boolean allowedOrigin = false;
-        if (origin != null) {
-            String normalized = normalizeOrigin(origin);
-            allowedOrigin = allowedOrigins.contains(normalized);
-        }
+        boolean allowedOrigin = CorsOrigins.isAllowed(allowedOrigins, origin);
 
         if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
             if (allowedOrigin && origin != null) {
@@ -161,19 +145,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return request.getRemoteAddr();
         }
         return request.getRemoteAddr();
-    }
-
-    private String normalizeOrigin(String origin) {
-        try {
-            URI uri = URI.create(origin);
-            String scheme = uri.getScheme() != null ? uri.getScheme() : "http";
-            String host = uri.getHost() != null ? uri.getHost() : origin;
-            int port = uri.getPort();
-            if (port == -1) port = ("https".equals(scheme)) ? 443 : 80;
-            return scheme + "://" + host + (port == 443 || port == 80 ? "" : ":" + port);
-        } catch (Exception e) {
-            return origin.trim();
-        }
     }
 
     private void evictOldestIdle() {

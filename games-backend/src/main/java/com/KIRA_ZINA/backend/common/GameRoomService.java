@@ -9,11 +9,14 @@ import com.KIRA_ZINA.backend.minesweeper.service.MinesweeperSessionService;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.Game2048Session;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.Game2048State;
 import com.KIRA_ZINA.backend.twentyfortyeight.service.Game2048SessionService;
+import com.KIRA_ZINA.backend.common.ws.RoomEvent;
+import com.KIRA_ZINA.backend.common.ws.RoomEventPublisher;
 
 import static com.KIRA_ZINA.backend.common.RoomProgressResponse.PlayerProgress;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -48,13 +51,40 @@ public class GameRoomService {
     private final BlackjackSessionService blackjackSessionService;
     private final MinesweeperSessionService minesweeperSessionService;
     private final Game2048SessionService game2048SessionService;
+    private final RoomEventPublisher roomEventPublisher;
 
     public GameRoomService(BlackjackSessionService blackjackSessionService,
                            MinesweeperSessionService minesweeperSessionService,
                            Game2048SessionService game2048SessionService) {
+        this(blackjackSessionService, minesweeperSessionService, game2048SessionService,
+                RoomEventPublisher.noOp());
+    }
+
+    @Autowired
+    public GameRoomService(BlackjackSessionService blackjackSessionService,
+                           MinesweeperSessionService minesweeperSessionService,
+                           Game2048SessionService game2048SessionService,
+                           RoomEventPublisher roomEventPublisher) {
         this.blackjackSessionService = blackjackSessionService;
         this.minesweeperSessionService = minesweeperSessionService;
         this.game2048SessionService = game2048SessionService;
+        this.roomEventPublisher = roomEventPublisher != null
+                ? roomEventPublisher
+                : RoomEventPublisher.noOp();
+    }
+
+    private void publishRoomState(String roomId, String type) {
+        if (roomId == null || !rooms.containsKey(roomId)) {
+            return;
+        }
+        try {
+            RoomStateResponse state = getRoomState(roomId);
+            roomEventPublisher.publish(roomId, type, state);
+        } catch (ResourceNotFoundException e) {
+            log.debug("Skipping {} broadcast; room {} no longer exists", type, roomId);
+        } catch (Exception e) {
+            log.warn("Failed to build {} broadcast payload for room {}", type, roomId, e);
+        }
     }
 
     public GameRoom.RoomSummary createRoom(String roomName, GameSettings settings, String ownerId, String ownerName) {
@@ -160,6 +190,7 @@ public class GameRoomService {
         GameRoom room = rooms.get(roomId);
         if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
 
+        GameRoom.RoomSummary summary;
         synchronized (room) {
         if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
 
@@ -189,15 +220,19 @@ public class GameRoomService {
                 }
                 throw new IllegalStateException("Failed to join room");
             }
-            return GameRoom.RoomSummary.from(room);
+            summary = GameRoom.RoomSummary.from(room);
         }
+        publishRoomState(roomId, RoomEvent.PLAYER_JOINED);
+        return summary;
     }
 
     public GameRoom.RoomSummary joinAsSpectator(String roomId, String spectatorId, String spectatorName) {
         GameRoom room = rooms.get(roomId);
         if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
         room.addSpectator(spectatorId, spectatorName);
-        return GameRoom.RoomSummary.from(room);
+        GameRoom.RoomSummary summary = GameRoom.RoomSummary.from(room);
+        publishRoomState(roomId, RoomEvent.ROOM_STATE);
+        return summary;
     }
 
     public boolean leaveRoom(String playerId) {
@@ -210,6 +245,7 @@ public class GameRoomService {
             return false;
         }
 
+        boolean roomRemoved;
         synchronized (room) {
             // Remove the mapping inside the room lock so a concurrent joinRoom claim
             // on this room cannot be observed mid-flight by another thread.
@@ -224,10 +260,15 @@ public class GameRoomService {
                 rooms.remove(roomId);
                 roomPlayerSessions.remove(roomId);
                 playerTokens.remove(roomId);
-                return true;
+                roomRemoved = true;
+            } else {
+                roomRemoved = false;
             }
-            return false;
         }
+        if (!roomRemoved) {
+            publishRoomState(roomId, RoomEvent.PLAYER_LEFT);
+        }
+        return roomRemoved;
     }
 
     public boolean leaveAsSpectator(String roomId, String spectatorId) {
@@ -236,6 +277,7 @@ public class GameRoomService {
         room.removeSpectator(spectatorId);
         Map<String, String> tokens = playerTokens.get(roomId);
         if (tokens != null) tokens.remove(spectatorId);
+        publishRoomState(roomId, RoomEvent.ROOM_STATE);
         return true;
     }
 
@@ -247,6 +289,7 @@ public class GameRoomService {
             return room;
         });
         if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+        publishRoomState(roomId, RoomEvent.ROOM_STATE);
     }
 
     public void markPlayerReady(String roomId, String playerId) {
@@ -268,6 +311,7 @@ public class GameRoomService {
                 }
             }
         }
+        publishRoomState(roomId, RoomEvent.PLAYER_READY);
     }
 
     public RoomStateResponse getRoomState(String roomId) {
@@ -342,8 +386,16 @@ public class GameRoomService {
     @Scheduled(fixedDelay = 1000)
     public void tickRoomPhases() {
         for (GameRoom room : rooms.values()) {
+            boolean phaseChanged;
             synchronized (room) {
+                GameRoom.RoomPhase phaseBefore = room.getPhase();
                 tickRoomPhase(room);
+                phaseChanged = room.getPhase() != phaseBefore;
+            }
+            if (phaseChanged) {
+                // Publish after releasing the room lock so a slow broker/client
+                // can never block join/ready/leave mutations on this room.
+                publishRoomState(room.getRoomId(), RoomEvent.PHASE_CHANGED);
             }
         }
     }
