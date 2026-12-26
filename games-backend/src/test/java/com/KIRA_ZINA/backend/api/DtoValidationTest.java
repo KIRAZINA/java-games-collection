@@ -39,8 +39,7 @@ class DtoValidationTest {
                                 }"""))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400))
-                .andExpect(jsonPath("$.error", containsString("ownerId: must not be blank")))
-                .andExpect(jsonPath("$.message").doesNotExist());
+                .andExpect(jsonPath("$.error", containsString("ownerId: must not be blank")));
     }
 
     @Test

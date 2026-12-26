@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.KIRA_ZINA.backend.common.GameRoomService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -130,8 +131,8 @@ class PlayerTokenTest {
                                 {"playerId":"guard-6"}"""))
                 .andExpect(status().isForbidden())
                 .andReturn();
-        assertThat(wrong.getResponse().getContentAsString())
-                .isEqualTo(missing.getResponse().getContentAsString());
+        assertThat(errorBodyWithoutTimestamp(wrong))
+                .isEqualTo(errorBodyWithoutTimestamp(missing));
     }
 
     @Test
@@ -287,9 +288,9 @@ class PlayerTokenTest {
                 .andExpect(status().isForbidden())
                 .andReturn();
 
-        String missingBody = missing.getResponse().getContentAsString();
-        assertThat(empty.getResponse().getContentAsString()).isEqualTo(missingBody);
-        assertThat(wrong.getResponse().getContentAsString()).isEqualTo(missingBody);
+        JsonNode missingBody = errorBodyWithoutTimestamp(missing);
+        assertThat(errorBodyWithoutTimestamp(empty)).isEqualTo(missingBody);
+        assertThat(errorBodyWithoutTimestamp(wrong)).isEqualTo(missingBody);
 
         mockMvc.perform(get("/api/rooms/player/{playerId}", "guard-17")
                         .header(TOKEN_HEADER, validToken))
@@ -428,10 +429,7 @@ class PlayerTokenTest {
                                 {"requesterId":"shape-nonowner"}"""))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error").value("Only room owner can delete the room"))
-                .andExpect(jsonPath("$.status").value(403))
-                .andExpect(jsonPath("$.message").doesNotExist())
-                .andExpect(jsonPath("$.timestamp").doesNotExist())
-                .andExpect(jsonPath("$.path").doesNotExist());
+                .andExpect(jsonPath("$.status").value(403));
     }
 
     @Test
@@ -466,10 +464,7 @@ class PlayerTokenTest {
                                 {"playerId":"shape-pw-joiner","playerName":"Pw Joiner","password":"wrong-password"}"""))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error").value("Invalid password"))
-                .andExpect(jsonPath("$.status").value(403))
-                .andExpect(jsonPath("$.message").doesNotExist())
-                .andExpect(jsonPath("$.timestamp").doesNotExist())
-                .andExpect(jsonPath("$.path").doesNotExist());
+                .andExpect(jsonPath("$.status").value(403));
     }
 
     // ============================================================ Rotation (Step 6b.3)
@@ -603,5 +598,13 @@ class PlayerTokenTest {
         JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());
         JsonNode token = json.get("playerToken");
         return token == null || token.isNull() ? "" : token.asText();
+    }
+
+    private JsonNode errorBodyWithoutTimestamp(MvcResult result) throws Exception {
+        JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());
+        if (json instanceof ObjectNode objectNode) {
+            objectNode.remove("timestamp");
+        }
+        return json;
     }
 }

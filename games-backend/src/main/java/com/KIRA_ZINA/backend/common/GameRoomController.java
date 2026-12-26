@@ -1,7 +1,7 @@
 package com.KIRA_ZINA.backend.common;
 
 import com.KIRA_ZINA.backend.common.exception.ResourceNotFoundException;
-import com.KIRA_ZINA.backend.common.idempotency.IdempotencyService;
+import com.KIRA_ZINA.backend.common.idempotency.IdempotentRequestExecutor;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -14,11 +14,11 @@ import java.util.List;
 @RequestMapping("/api/rooms")
 public class GameRoomController {
     private final GameRoomService roomService;
-    private final IdempotencyService idempotencyService;
+    private final IdempotentRequestExecutor idempotent;
 
-    public GameRoomController(GameRoomService roomService, IdempotencyService idempotencyService) {
+    public GameRoomController(GameRoomService roomService, IdempotentRequestExecutor idempotent) {
         this.roomService = roomService;
-        this.idempotencyService = idempotencyService;
+        this.idempotent = idempotent;
     }
 
     @GetMapping
@@ -51,23 +51,12 @@ public class GameRoomController {
             @PathVariable("roomId") String roomId,
             @Valid @RequestBody JoinRoomRequest request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey) throws Exception {
-        if (idKey != null && !idKey.isEmpty()) {
-            try {
-                GameRoom.RoomSummary result = idempotencyService.execute("rooms:join", roomId + ":" + request.playerId(), idKey,
-                        () -> {
-                            GameRoom.RoomSummary summary = roomService.joinRoom(roomId, request.playerId(), request.playerName(), request.password());
-                            return summary.withPlayerToken(roomService.issuePlayerToken(roomId, request.playerId()));
-                        },
-                        r -> snapshot200(r));
-                return result;
-            } catch (IdempotencyService.IdempotencyReplayException replay) {
-                return new com.fasterxml.jackson.databind.ObjectMapper().readValue(replay.body, GameRoom.RoomSummary.class);
-            } catch (IdempotencyService.IdempotencyInProgressException inProgress) {
-                throw new IllegalStateException("Duplicate request in progress");
-            }
-        }
-        GameRoom.RoomSummary summary = roomService.joinRoom(roomId, request.playerId(), request.playerName(), request.password());
-        return summary.withPlayerToken(roomService.issuePlayerToken(roomId, request.playerId()));
+        return idempotent.execute("rooms:join", roomId + ":" + request.playerId(), idKey,
+                GameRoom.RoomSummary.class,
+                () -> {
+                    GameRoom.RoomSummary summary = roomService.joinRoom(roomId, request.playerId(), request.playerName(), request.password());
+                    return summary.withPlayerToken(roomService.issuePlayerToken(roomId, request.playerId()));
+                });
     }
 
     @PostMapping("/{roomId}/spectate")
@@ -84,21 +73,8 @@ public class GameRoomController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey,
             @RequestHeader(value = "X-Player-Token", required = false) String playerToken) throws Exception {
         roomService.verifyPlayerToken(roomId, request.playerId(), playerToken);
-        if (idKey != null && !idKey.isEmpty()) {
-            try {
-                idempotencyService.execute("rooms:leave", roomId + ":" + request.playerId(), idKey, () -> {
-                    roomService.leaveRoom(request.playerId());
-                    return null;
-                }, r -> new IdempotencyService.CachedResponseSnapshot(204, ""));
-            } catch (IdempotencyService.IdempotencyReplayException replay) {
-                // replay no-op for 204
-                return;
-            } catch (IdempotencyService.IdempotencyInProgressException inProgress) {
-                throw new IllegalStateException("Duplicate request in progress");
-            }
-            return;
-        }
-        roomService.leaveRoom(request.playerId());
+        idempotent.executeNoContent("rooms:leave", roomId + ":" + request.playerId(), idKey,
+                () -> roomService.leaveRoom(request.playerId()));
     }
 
     @DeleteMapping("/{roomId}/spectate")
@@ -162,32 +138,12 @@ public class GameRoomController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey,
             @RequestHeader(value = "X-Player-Token", required = false) String playerToken) throws Exception {
         roomService.verifyPlayerToken(roomId, request.playerId(), playerToken);
-        if (idKey != null && !idKey.isEmpty()) {
-            try {
-                ReadyResponse result = idempotencyService.execute("rooms:ready", roomId + ":" + request.playerId(), idKey,
-                        () -> {
-                            roomService.markPlayerReady(roomId, request.playerId());
-                            return new ReadyResponse(roomService.rotatePlayerToken(roomId, request.playerId()));
-                        },
-                        r -> snapshot200(r));
-                return result;
-            } catch (IdempotencyService.IdempotencyReplayException replay) {
-                return new com.fasterxml.jackson.databind.ObjectMapper().readValue(replay.body, ReadyResponse.class);
-            } catch (IdempotencyService.IdempotencyInProgressException inProgress) {
-                throw new IllegalStateException("Duplicate request in progress");
-            }
-        }
-        roomService.markPlayerReady(roomId, request.playerId());
-        return new ReadyResponse(roomService.rotatePlayerToken(roomId, request.playerId()));
-    }
-
-    private static IdempotencyService.CachedResponseSnapshot snapshot200(Object value) {
-        try {
-            return new IdempotencyService.CachedResponseSnapshot(200,
-                    new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(value));
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to serialize idempotent response", e);
-        }
+        return idempotent.execute("rooms:ready", roomId + ":" + request.playerId(), idKey,
+                ReadyResponse.class,
+                () -> {
+                    roomService.markPlayerReady(roomId, request.playerId());
+                    return new ReadyResponse(roomService.rotatePlayerToken(roomId, request.playerId()));
+                });
     }
 
     public record CreateRoomRequest(
