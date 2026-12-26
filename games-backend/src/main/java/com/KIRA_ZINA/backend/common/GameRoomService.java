@@ -314,6 +314,25 @@ public class GameRoomService {
         publishRoomState(roomId, RoomEvent.PLAYER_READY);
     }
 
+    /**
+     * Broadcasts the current room state after a room-linked game action (a
+     * blackjack/minesweeper/2048 move) changed one player's session. Called by
+     * the game controllers after the session service returns, so the broker is
+     * never invoked while a game-session lock is held.
+     */
+    public void broadcastSessionState(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        for (Map.Entry<String, Map<String, String>> entry : roomPlayerSessions.entrySet()) {
+            Map<String, String> sessions = entry.getValue();
+            if (sessions != null && sessions.containsValue(sessionId)) {
+                publishRoomState(entry.getKey(), RoomEvent.ROOM_STATE);
+                return;
+            }
+        }
+    }
+
     public RoomStateResponse getRoomState(String roomId) {
         GameRoom room = rooms.get(roomId);
         if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);

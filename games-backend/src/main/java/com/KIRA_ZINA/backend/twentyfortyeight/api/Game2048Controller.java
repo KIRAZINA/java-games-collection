@@ -3,6 +3,7 @@ package com.KIRA_ZINA.backend.twentyfortyeight.api;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.Game2048State;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.MoveDirection;
 import com.KIRA_ZINA.backend.twentyfortyeight.service.Game2048SessionService;
+import com.KIRA_ZINA.backend.common.GameRoomService;
 import com.KIRA_ZINA.backend.common.idempotency.IdempotentRequestExecutor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -12,10 +13,14 @@ import org.springframework.web.bind.annotation.*;
 public class Game2048Controller {
     private final Game2048SessionService sessions;
     private final IdempotentRequestExecutor idempotent;
+    private final GameRoomService roomService;
 
-    public Game2048Controller(Game2048SessionService sessions, IdempotentRequestExecutor idempotent) {
+    public Game2048Controller(Game2048SessionService sessions,
+                              IdempotentRequestExecutor idempotent,
+                              GameRoomService roomService) {
         this.sessions = sessions;
         this.idempotent = idempotent;
+        this.roomService = roomService;
     }
 
     @PostMapping
@@ -34,16 +39,20 @@ public class Game2048Controller {
             @PathVariable("sessionId") String sessionId,
             @RequestBody MoveRequest request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey) throws Exception {
-        return idempotent.execute("2048:move", sessionId, idKey, Game2048State.class,
+        Game2048State state = idempotent.execute("2048:move", sessionId, idKey, Game2048State.class,
                 () -> sessions.move(sessionId, request.direction()));
+        roomService.broadcastSessionState(sessionId);
+        return state;
     }
 
     @PostMapping("/{sessionId}/reset")
     public Game2048State reset(
             @PathVariable("sessionId") String sessionId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey) throws Exception {
-        return idempotent.execute("2048:reset", sessionId, idKey, Game2048State.class,
+        Game2048State state = idempotent.execute("2048:reset", sessionId, idKey, Game2048State.class,
                 () -> sessions.reset(sessionId));
+        roomService.broadcastSessionState(sessionId);
+        return state;
     }
 
     @DeleteMapping("/{sessionId}")

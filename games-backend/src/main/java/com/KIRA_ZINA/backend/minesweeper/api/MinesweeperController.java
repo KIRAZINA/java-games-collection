@@ -2,6 +2,7 @@ package com.KIRA_ZINA.backend.minesweeper.api;
 
 import com.KIRA_ZINA.backend.minesweeper.domain.MinesweeperState;
 import com.KIRA_ZINA.backend.minesweeper.service.MinesweeperSessionService;
+import com.KIRA_ZINA.backend.common.GameRoomService;
 import com.KIRA_ZINA.backend.common.idempotency.IdempotentRequestExecutor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -11,10 +12,14 @@ import org.springframework.web.bind.annotation.*;
 public class MinesweeperController {
     private final MinesweeperSessionService sessions;
     private final IdempotentRequestExecutor idempotent;
+    private final GameRoomService roomService;
 
-    public MinesweeperController(MinesweeperSessionService sessions, IdempotentRequestExecutor idempotent) {
+    public MinesweeperController(MinesweeperSessionService sessions,
+                                 IdempotentRequestExecutor idempotent,
+                                 GameRoomService roomService) {
         this.sessions = sessions;
         this.idempotent = idempotent;
+        this.roomService = roomService;
     }
 
     @PostMapping
@@ -37,8 +42,10 @@ public class MinesweeperController {
             @PathVariable("sessionId") String sessionId,
             @RequestBody CellActionRequest request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey) throws Exception {
-        return idempotent.execute("minesweeper:open", sessionId, idKey, MinesweeperState.class,
+        MinesweeperState state = idempotent.execute("minesweeper:open", sessionId, idKey, MinesweeperState.class,
                 () -> sessions.open(sessionId, request.row(), request.col()));
+        roomService.broadcastSessionState(sessionId);
+        return state;
     }
 
     @PostMapping("/{sessionId}/flag")
@@ -46,24 +53,30 @@ public class MinesweeperController {
             @PathVariable("sessionId") String sessionId,
             @RequestBody CellActionRequest request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey) throws Exception {
-        return idempotent.execute("minesweeper:flag", sessionId, idKey, MinesweeperState.class,
+        MinesweeperState state = idempotent.execute("minesweeper:flag", sessionId, idKey, MinesweeperState.class,
                 () -> sessions.toggleFlag(sessionId, request.row(), request.col()));
+        roomService.broadcastSessionState(sessionId);
+        return state;
     }
 
     @PostMapping("/{sessionId}/reset")
     public MinesweeperState reset(
             @PathVariable("sessionId") String sessionId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey) throws Exception {
-        return idempotent.execute("minesweeper:reset", sessionId, idKey, MinesweeperState.class,
+        MinesweeperState state = idempotent.execute("minesweeper:reset", sessionId, idKey, MinesweeperState.class,
                 () -> sessions.reset(sessionId));
+        roomService.broadcastSessionState(sessionId);
+        return state;
     }
 
     @PostMapping("/{sessionId}/next-board")
     public MinesweeperState nextBoard(
             @PathVariable("sessionId") String sessionId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idKey) throws Exception {
-        return idempotent.execute("minesweeper:next-board", sessionId, idKey, MinesweeperState.class,
+        MinesweeperState state = idempotent.execute("minesweeper:next-board", sessionId, idKey, MinesweeperState.class,
                 () -> sessions.nextBoard(sessionId));
+        roomService.broadcastSessionState(sessionId);
+        return state;
     }
 
     @DeleteMapping("/{sessionId}")

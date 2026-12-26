@@ -6,6 +6,7 @@ import com.KIRA_ZINA.backend.common.GameRoomService;
 import com.KIRA_ZINA.backend.common.GameSettings;
 import com.KIRA_ZINA.backend.common.GameType;
 import com.KIRA_ZINA.backend.common.RoomStateResponse;
+import com.KIRA_ZINA.backend.minesweeper.domain.MinesweeperState;
 import com.KIRA_ZINA.backend.minesweeper.service.MinesweeperSessionService;
 import com.KIRA_ZINA.backend.twentyfortyeight.service.Game2048SessionService;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,12 +15,14 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -29,17 +32,18 @@ class GameRoomEventBroadcastTest {
 
     private GameRoomService roomService;
     private RoomEventPublisher publisher;
+    private MinesweeperSessionService minesweeperService;
 
     @BeforeEach
     void setUp() {
         BlackjackSessionService bj = mock(BlackjackSessionService.class);
-        MinesweeperSessionService ms = mock(MinesweeperSessionService.class);
+        minesweeperService = mock(MinesweeperSessionService.class);
         Game2048SessionService tf = mock(Game2048SessionService.class);
         when(bj.state(any())).thenThrow(new IllegalArgumentException("not found"));
-        when(ms.state(any())).thenThrow(new IllegalArgumentException("not found"));
+        when(minesweeperService.state(any())).thenThrow(new IllegalArgumentException("not found"));
         when(tf.state(any())).thenThrow(new IllegalArgumentException("not found"));
         publisher = mock(RoomEventPublisher.class);
-        roomService = new GameRoomService(bj, ms, tf, publisher);
+        roomService = new GameRoomService(bj, minesweeperService, tf, publisher);
     }
 
     @Test
@@ -135,6 +139,29 @@ class GameRoomEventBroadcastTest {
         ArgumentCaptor<Object> settledPayload = ArgumentCaptor.forClass(Object.class);
         verify(publisher).publish(eq(created.roomId()), eq(RoomEvent.PHASE_CHANGED), settledPayload.capture());
         assertThat(((RoomStateResponse) settledPayload.getValue()).roomPhase()).isEqualTo("GAME_OVER");
+    }
+
+    @Test
+    @DisplayName("broadcastSessionState publishes ROOM_STATE for a session registered to a room")
+    void broadcastSessionStateFindsRoomBySession() {
+        doReturn(new MinesweeperState(
+                "session-action", 9, 9, 10, 0, 10, true, false, false, 0,
+                List.of(), 0, false)).when(minesweeperService).state("session-action");
+        GameRoom.RoomSummary created = roomService.createRoom(
+                "Broadcast Action", GameSettings.defaultFor(GameType.MINESWEEPER), "owner-a", "Owner");
+        roomService.registerPlayerSession(created.roomId(), "owner-a", "session-action");
+        clearInvocations(publisher);
+
+        roomService.broadcastSessionState("session-action");
+
+        verify(publisher).publish(eq(created.roomId()), eq(RoomEvent.ROOM_STATE), any(RoomStateResponse.class));
+    }
+
+    @Test
+    @DisplayName("broadcastSessionState ignores sessions that are not linked to a room")
+    void broadcastSessionStateIgnoresUnknownSession() {
+        roomService.broadcastSessionState("unknown-session");
+        org.mockito.Mockito.verifyNoInteractions(publisher);
     }
 
     private static void setLongField(GameRoom room, String name, long value) throws Exception {
