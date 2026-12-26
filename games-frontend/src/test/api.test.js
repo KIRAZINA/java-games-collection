@@ -1,12 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
-  extractRoomIdFromPath, roomsApi, blackjackApi,
+  api, extractRoomIdFromPath, roomsApi, blackjackApi,
   setRoomToken, getRoomToken, rehydrateRoomTokens,
 } from '../api/api';
 
 describe('extractRoomIdFromPath', () => {
   it('extracts roomId from a nested room path', () => {
     expect(extractRoomIdFromPath('/api/rooms/abc/leave')).toBe('abc');
+  });
+
+  it('extracts roomId from the spectator removal path', () => {
+    expect(extractRoomIdFromPath('/api/rooms/abc/spectate')).toBe('abc');
   });
 
   it('extracts roomId from a bare room path', () => {
@@ -92,5 +96,19 @@ describe('Area 5 - 403 responses expose the status and drop the stale room token
     })));
     await blackjackApi.getState('s-1').catch(() => {});
     expect(getRoomToken('r-1')).toBe('valid-token');
+  });
+
+  it('attaches X-Player-Token to DELETE /api/rooms/{roomId}/spectate via tokenForPath', async () => {
+    setRoomToken('r-spec', 'spectator-token');
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api('/api/rooms/r-spec/spectate', {
+      method: 'DELETE',
+      body: JSON.stringify({ playerId: 'spectator-1' }),
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].headers['X-Player-Token']).toBe('spectator-token');
   });
 });

@@ -148,6 +148,62 @@ class PlayerTokenTest {
                 .andExpect(status().isNoContent());
     }
 
+    // ============================================================ Per-endpoint: DELETE /{roomId}/spectate
+
+    @Test
+    @DisplayName("7b. DELETE /{roomId}/spectate without or with wrong token → 403, spectator stays in room")
+    void leaveAsSpectatorWithoutOrWrongToken403() throws Exception {
+        String roomId = roomId(createRoom("guard-spec-1", "Spec One", "Spec Token Guard"));
+        mockMvc.perform(post("/api/rooms/{roomId}/spectate", roomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"spectatorId":"guard-spec-1","spectatorName":"Spec One"}"""))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(delete("/api/rooms/{roomId}/spectate", roomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"playerId":"guard-spec-1"}"""))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.error").isNotEmpty());
+
+        mockMvc.perform(delete("/api/rooms/{roomId}/spectate", roomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header(TOKEN_HEADER, "wrong-token")
+                        .content("""
+                                {"playerId":"guard-spec-1"}"""))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(get("/api/rooms/{roomId}", roomId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.spectatorCount").value(1));
+    }
+
+    @Test
+    @DisplayName("7c. DELETE /{roomId}/spectate with valid spectator token → 204")
+    void leaveAsSpectatorWithValidToken204() throws Exception {
+        String roomId = roomId(createRoom("guard-spec-2", "Spec Two", "Spec Token Ok"));
+        MvcResult spectated = mockMvc.perform(post("/api/rooms/{roomId}/spectate", roomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"spectatorId":"guard-spec-2","spectatorName":"Spec Two"}"""))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        mockMvc.perform(delete("/api/rooms/{roomId}/spectate", roomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header(TOKEN_HEADER, playerToken(spectated))
+                        .content("""
+                                {"playerId":"guard-spec-2"}"""))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/rooms/{roomId}", roomId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.spectatorCount").value(0));
+    }
+
     // ============================================================ Per-endpoint: POST /{roomId}/ready
 
     @Test

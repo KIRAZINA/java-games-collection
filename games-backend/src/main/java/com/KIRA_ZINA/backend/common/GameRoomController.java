@@ -79,7 +79,11 @@ public class GameRoomController {
 
     @DeleteMapping("/{roomId}/spectate")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void leaveAsSpectator(@PathVariable("roomId") String roomId, @Valid @RequestBody LeaveRequest request) {
+    public void leaveAsSpectator(
+            @PathVariable("roomId") String roomId,
+            @Valid @RequestBody LeaveRequest request,
+            @RequestHeader(value = "X-Player-Token", required = false) String playerToken) {
+        roomService.verifyPlayerToken(roomId, request.playerId(), playerToken);
         roomService.leaveAsSpectator(roomId, request.playerId());
     }
 
