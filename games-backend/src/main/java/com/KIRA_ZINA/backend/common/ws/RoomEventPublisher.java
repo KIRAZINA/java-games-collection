@@ -2,6 +2,7 @@ package com.KIRA_ZINA.backend.common.ws;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
@@ -9,9 +10,9 @@ import org.springframework.stereotype.Component;
 import java.time.Instant;
 
 /**
- * Thin wrapper around {@link SimpMessagingTemplate} that owns the broadcast
- * destination contract for room events. Keeping it behind one small method
- * lets GameRoomService stay unit-testable without a broker.
+ * Facade that owns the {@link RoomEvent} envelope and destination contract,
+ * delegating delivery to the active {@link RoomEventBus} (local STOMP broker
+ * in {@code in-memory} mode, Redis Pub/Sub in {@code redis} mode).
  */
 @Component
 public class RoomEventPublisher {
@@ -19,13 +20,19 @@ public class RoomEventPublisher {
     private static final Logger log = LoggerFactory.getLogger(RoomEventPublisher.class);
     public static final String ROOM_TOPIC_PREFIX = "/topic/rooms/";
 
-    private final SimpMessagingTemplate messagingTemplate;
+    private final RoomEventBus eventBus;
 
+    @Autowired
+    public RoomEventPublisher(RoomEventBus eventBus) {
+        this.eventBus = eventBus;
+    }
+
+    /**
+     * Convenience constructor used by unit tests that supply a local
+     * {@link SimpMessagingTemplate} (or {@code null} for no-op) without Spring.
+     */
     public RoomEventPublisher(@Lazy SimpMessagingTemplate messagingTemplate) {
-        // Lazy proxy breaks the bean cycle:
-        // GameRoomService -> RoomEventPublisher -> broker config -> WebSocketConfig
-        // -> StompAuthChannelInterceptor -> GameRoomService.
-        this.messagingTemplate = messagingTemplate;
+        this(messagingTemplate != null ? new LocalRoomEventBus(messagingTemplate) : null);
     }
 
     public static String destination(String roomId) {
@@ -33,15 +40,15 @@ public class RoomEventPublisher {
     }
 
     public void publish(String roomId, String type, Object payload) {
-        if (messagingTemplate == null || roomId == null || roomId.isBlank()) {
+        if (eventBus == null || roomId == null || roomId.isBlank()) {
             return;
         }
         try {
             RoomEvent event = new RoomEvent(type, roomId, Instant.now(), payload);
-            messagingTemplate.convertAndSend(destination(roomId), event);
+            eventBus.publish(event);
         } catch (Exception e) {
-            // A broken/slow subscriber must never fail the REST mutation that
-            // triggered the broadcast.
+            // A broken/slow subscriber or bus must never fail the REST mutation
+            // that triggered the broadcast.
             log.warn("Failed to publish {} event for room {}", type, roomId, e);
         }
     }
@@ -51,6 +58,6 @@ public class RoomEventPublisher {
      * without a Spring messaging context.
      */
     public static RoomEventPublisher noOp() {
-        return new RoomEventPublisher(null);
+        return new RoomEventPublisher((RoomEventBus) null);
     }
 }
