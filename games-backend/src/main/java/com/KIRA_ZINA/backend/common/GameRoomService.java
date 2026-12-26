@@ -9,6 +9,8 @@ import com.KIRA_ZINA.backend.minesweeper.service.MinesweeperSessionService;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.Game2048Session;
 import com.KIRA_ZINA.backend.twentyfortyeight.domain.Game2048State;
 import com.KIRA_ZINA.backend.twentyfortyeight.service.Game2048SessionService;
+import com.KIRA_ZINA.backend.common.store.GameRoomStore;
+import com.KIRA_ZINA.backend.common.store.InMemoryGameRoomStore;
 import com.KIRA_ZINA.backend.common.store.InMemoryPlayerTokenStore;
 import com.KIRA_ZINA.backend.common.store.PlayerTokenStore;
 import com.KIRA_ZINA.backend.common.ws.RoomEvent;
@@ -45,9 +47,7 @@ public class GameRoomService {
 
     public static final String PLAYER_TOKEN_FAILURE_MESSAGE = "Invalid or missing player token";
 
-    private final Map<String, GameRoom> rooms = new ConcurrentHashMap<>();
-    private final Map<String, String> playerToRoom = new ConcurrentHashMap<>();
-    private final Map<String, Map<String, String>> roomPlayerSessions = new ConcurrentHashMap<>();
+    private final GameRoomStore roomStore;
     private final PlayerTokenStore playerTokenStore;
 
     private final BlackjackSessionService blackjackSessionService;
@@ -59,7 +59,7 @@ public class GameRoomService {
                            MinesweeperSessionService minesweeperSessionService,
                            Game2048SessionService game2048SessionService) {
         this(blackjackSessionService, minesweeperSessionService, game2048SessionService,
-                RoomEventPublisher.noOp(), new InMemoryPlayerTokenStore());
+                RoomEventPublisher.noOp(), new InMemoryPlayerTokenStore(), new InMemoryGameRoomStore());
     }
 
     public GameRoomService(BlackjackSessionService blackjackSessionService,
@@ -67,7 +67,16 @@ public class GameRoomService {
                            Game2048SessionService game2048SessionService,
                            RoomEventPublisher roomEventPublisher) {
         this(blackjackSessionService, minesweeperSessionService, game2048SessionService,
-                roomEventPublisher, new InMemoryPlayerTokenStore());
+                roomEventPublisher, new InMemoryPlayerTokenStore(), new InMemoryGameRoomStore());
+    }
+
+    public GameRoomService(BlackjackSessionService blackjackSessionService,
+                           MinesweeperSessionService minesweeperSessionService,
+                           Game2048SessionService game2048SessionService,
+                           RoomEventPublisher roomEventPublisher,
+                           PlayerTokenStore playerTokenStore) {
+        this(blackjackSessionService, minesweeperSessionService, game2048SessionService,
+                roomEventPublisher, playerTokenStore, new InMemoryGameRoomStore());
     }
 
     @Autowired
@@ -75,7 +84,8 @@ public class GameRoomService {
                            MinesweeperSessionService minesweeperSessionService,
                            Game2048SessionService game2048SessionService,
                            RoomEventPublisher roomEventPublisher,
-                           PlayerTokenStore playerTokenStore) {
+                           PlayerTokenStore playerTokenStore,
+                           GameRoomStore roomStore) {
         this.blackjackSessionService = blackjackSessionService;
         this.minesweeperSessionService = minesweeperSessionService;
         this.game2048SessionService = game2048SessionService;
@@ -85,10 +95,13 @@ public class GameRoomService {
         this.playerTokenStore = playerTokenStore != null
                 ? playerTokenStore
                 : new InMemoryPlayerTokenStore();
+        this.roomStore = roomStore != null
+                ? roomStore
+                : new InMemoryGameRoomStore();
     }
 
     private void publishRoomState(String roomId, String type) {
-        if (roomId == null || !rooms.containsKey(roomId)) {
+        if (roomId == null || !roomStore.exists(roomId)) {
             return;
         }
         try {
@@ -102,7 +115,7 @@ public class GameRoomService {
     }
 
     public GameRoom.RoomSummary createRoom(String roomName, GameSettings settings, String ownerId, String ownerName) {
-        if (playerToRoom.containsKey(ownerId)) {
+        if (roomStore.getRoomForPlayer(ownerId) != null) {
             leaveRoom(ownerId);
         }
         String roomId = UUID.randomUUID().toString();
@@ -123,21 +136,20 @@ public class GameRoomService {
         );
         GameRoom room = new GameRoom(roomId, roomName, securedSettings, ownerId);
         room.addPlayer(ownerId, ownerName, false);
-        rooms.put(roomId, room);
-        playerToRoom.put(ownerId, roomId);
-        roomPlayerSessions.put(roomId, new ConcurrentHashMap<>());
+        roomStore.save(room);
+        roomStore.putPlayerToRoom(ownerId, roomId);
 
         if (securedSettings.isSinglePlayer()) {
             room.markReady(ownerId);
             room.startGame();
             String sessionId = initSessionForPlayer(room, ownerId, securedSettings);
             if (sessionId != null) {
-                roomPlayerSessions.get(roomId).put(ownerId, sessionId);
+                roomStore.save(room);
+                roomStore.setPlayerSession(roomId, ownerId, sessionId);
             } else {
                 // Roll back everything createRoom installed so no zombie room remains
-                rooms.remove(roomId);
-                roomPlayerSessions.remove(roomId);
-                playerToRoom.remove(ownerId, roomId);
+                roomStore.deleteById(roomId);
+                roomStore.removePlayerFromRoom(ownerId, roomId);
                 playerTokenStore.removeRoom(roomId);
                 throw new IllegalStateException("Failed to initialize game session for room " + roomId);
             }
@@ -177,7 +189,7 @@ public class GameRoomService {
     // they stay in the map for their owner (GET /{roomId} and
     // /player/{playerId} keep working) but are excluded from the public list.
     public List<GameRoom.RoomSummary> listRooms(GameType gameType) {
-        return rooms.values().stream()
+        return roomStore.findAll().stream()
                 .filter(room -> !room.getSettings().isSinglePlayer())
                 .filter(room -> room.getSettings().gameType() == gameType)
                 .map(GameRoom.RoomSummary::from)
@@ -186,7 +198,7 @@ public class GameRoomService {
     }
 
     public List<GameRoom.RoomSummary> listAllRooms() {
-        return rooms.values().stream()
+        return roomStore.findAll().stream()
                 .filter(room -> !room.getSettings().isSinglePlayer())
                 .map(GameRoom.RoomSummary::from)
                 .sorted(Comparator.comparing(GameRoom.RoomSummary::lastActivity).reversed())
@@ -194,19 +206,19 @@ public class GameRoomService {
     }
 
     public Optional<GameRoom> getRoom(String roomId) {
-        return Optional.ofNullable(rooms.get(roomId));
+        return roomStore.findById(roomId);
     }
 
     public GameRoom.RoomSummary joinRoom(String roomId, String playerId, String playerName, String password) {
-        if (playerToRoom.containsKey(playerId)) {
+        if (roomStore.getRoomForPlayer(playerId) != null) {
             leaveRoom(playerId);
         }
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
 
         GameRoom.RoomSummary summary;
         synchronized (room) {
-        if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
 
             if (room.getPhase() != GameRoom.RoomPhase.LOBBY && room.getPhase() != GameRoom.RoomPhase.READY_CHECK) {
                 throw new IllegalStateException("Room is not accepting players (phase: " + room.getPhase() + ")");
@@ -222,7 +234,7 @@ public class GameRoomService {
 
             // Atomic cross-room reservation: at most one concurrent joinRoom for this
             // playerId can claim playerToRoom; losers fail before touching the room.
-            String claimedBy = playerToRoom.putIfAbsent(playerId, roomId);
+            String claimedBy = roomStore.putPlayerToRoomIfAbsent(playerId, roomId);
             if (claimedBy != null && !claimedBy.equals(roomId)) {
                 throw new IllegalStateException("Player already joined another room");
             }
@@ -230,10 +242,11 @@ public class GameRoomService {
             boolean added = room.addPlayer(playerId, playerName, false);
             if (!added) {
                 if (claimedBy == null) {
-                    playerToRoom.remove(playerId, roomId);   // roll back our fresh claim only
+                    roomStore.removePlayerFromRoom(playerId, roomId);   // roll back our fresh claim only
                 }
                 throw new IllegalStateException("Failed to join room");
             }
+            roomStore.save(room);
             summary = GameRoom.RoomSummary.from(room);
         }
         publishRoomState(roomId, RoomEvent.PLAYER_JOINED);
@@ -241,21 +254,22 @@ public class GameRoomService {
     }
 
     public GameRoom.RoomSummary joinAsSpectator(String roomId, String spectatorId, String spectatorName) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
         room.addSpectator(spectatorId, spectatorName);
+        roomStore.save(room);
         GameRoom.RoomSummary summary = GameRoom.RoomSummary.from(room);
         publishRoomState(roomId, RoomEvent.ROOM_STATE);
         return summary;
     }
 
     public boolean leaveRoom(String playerId) {
-        String roomId = playerToRoom.get(playerId);
+        String roomId = roomStore.getRoomForPlayer(playerId);
         if (roomId == null) return false;
 
-        GameRoom room = rooms.get(roomId);
+        GameRoom room = roomStore.findById(roomId).orElse(null);
         if (room == null) {
-            playerToRoom.remove(playerId, roomId);
+            roomStore.removePlayerFromRoom(playerId, roomId);
             return false;
         }
 
@@ -263,18 +277,17 @@ public class GameRoomService {
         synchronized (room) {
             // Remove the mapping inside the room lock so a concurrent joinRoom claim
             // on this room cannot be observed mid-flight by another thread.
-            playerToRoom.remove(playerId, roomId);
+            roomStore.removePlayerFromRoom(playerId, roomId);
             room.removePlayer(playerId);
-            Map<String, String> sessions = roomPlayerSessions.get(roomId);
-            if (sessions != null) sessions.remove(playerId);
+            roomStore.removePlayerSession(roomId, playerId);
             playerTokenStore.removePlayer(roomId, playerId);
 
             if (room.getPlayers().isEmpty()) {
-                rooms.remove(roomId);
-                roomPlayerSessions.remove(roomId);
+                roomStore.deleteById(roomId);
                 playerTokenStore.removeRoom(roomId);
                 roomRemoved = true;
             } else {
+                roomStore.save(room);
                 roomRemoved = false;
             }
         }
@@ -285,30 +298,31 @@ public class GameRoomService {
     }
 
     public boolean leaveAsSpectator(String roomId, String spectatorId) {
-        GameRoom room = rooms.get(roomId);
+        GameRoom room = roomStore.findById(roomId).orElse(null);
         if (room == null) return false;
         room.removeSpectator(spectatorId);
+        roomStore.save(room);
         playerTokenStore.removePlayer(roomId, spectatorId);
         publishRoomState(roomId, RoomEvent.ROOM_STATE);
         return true;
     }
 
     public void registerPlayerSession(String roomId, String playerId, String sessionId) {
-        rooms.computeIfPresent(roomId, (id, room) -> {
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
+        synchronized (room) {
+            if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
             if (!room.hasPlayer(playerId)) throw new IllegalArgumentException("Player not in room");
-            Map<String, String> sessions = roomPlayerSessions.get(roomId);
-            if (sessions != null) sessions.put(playerId, sessionId);
-            return room;
-        });
-        if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            roomStore.setPlayerSession(roomId, playerId, sessionId);
+        }
         publishRoomState(roomId, RoomEvent.ROOM_STATE);
     }
 
     public void markPlayerReady(String roomId, String playerId) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
         synchronized (room) {
-            if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
             if (room.getPhase() != GameRoom.RoomPhase.LOBBY) {
                 throw new IllegalStateException("Room is not in LOBBY phase");
             }
@@ -322,6 +336,7 @@ public class GameRoomService {
                     room.startReadyCheck();
                 }
             }
+            roomStore.save(room);
         }
         publishRoomState(roomId, RoomEvent.PLAYER_READY);
     }
@@ -333,23 +348,17 @@ public class GameRoomService {
      * never invoked while a game-session lock is held.
      */
     public void broadcastSessionState(String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) {
-            return;
-        }
-        for (Map.Entry<String, Map<String, String>> entry : roomPlayerSessions.entrySet()) {
-            Map<String, String> sessions = entry.getValue();
-            if (sessions != null && sessions.containsValue(sessionId)) {
-                publishRoomState(entry.getKey(), RoomEvent.ROOM_STATE);
-                return;
-            }
+        String roomId = roomStore.findRoomBySessionId(sessionId);
+        if (roomId != null) {
+            publishRoomState(roomId, RoomEvent.ROOM_STATE);
         }
     }
 
     public RoomStateResponse getRoomState(String roomId) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
 
-        Map<String, String> sessions = roomPlayerSessions.getOrDefault(roomId, Collections.emptyMap());
+        Map<String, String> sessions = roomStore.getPlayerSessions(roomId);
         List<RoomStateResponse.PlayerState> playerStates = new ArrayList<>();
 
         for (Map.Entry<String, String> entry : sessions.entrySet()) {
@@ -385,10 +394,10 @@ public class GameRoomService {
     }
 
     public RoomProgressResponse getRoomProgress(String roomId) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
 
-        Map<String, String> sessions = roomPlayerSessions.getOrDefault(roomId, Collections.emptyMap());
+        Map<String, String> sessions = roomStore.getPlayerSessions(roomId);
         List<PlayerProgress> playerProgresses = new ArrayList<>();
 
         for (Map.Entry<String, String> entry : sessions.entrySet()) {
@@ -416,12 +425,15 @@ public class GameRoomService {
      */
     @Scheduled(fixedDelay = 1000)
     public void tickRoomPhases() {
-        for (GameRoom room : rooms.values()) {
+        for (GameRoom room : roomStore.findAll()) {
             boolean phaseChanged;
             synchronized (room) {
                 GameRoom.RoomPhase phaseBefore = room.getPhase();
                 tickRoomPhase(room);
                 phaseChanged = room.getPhase() != phaseBefore;
+                if (phaseChanged) {
+                    roomStore.save(room);
+                }
             }
             if (phaseChanged) {
                 // Publish after releasing the room lock so a slow broker/client
@@ -466,7 +478,7 @@ public class GameRoomService {
     }
 
     private void settleGame(GameRoom room) {
-        Map<String, String> sessions = roomPlayerSessions.getOrDefault(room.getRoomId(), Collections.emptyMap());
+        Map<String, String> sessions = roomStore.getPlayerSessions(room.getRoomId());
 
         String bestPlayerId = null;
         int bestScore = -1;
@@ -496,6 +508,7 @@ public class GameRoomService {
         }
 
         room.finishGame(bestPlayerId, bestScore);
+        roomStore.save(room);
     }
 
     private int extractScore(String sessionId, GameType gameType) {
@@ -664,21 +677,21 @@ public class GameRoomService {
     }
 
     public String getRoomForPlayer(String playerId) {
-        return playerToRoom.get(playerId);
+        return roomStore.getRoomForPlayer(playerId);
     }
 
     public List<GameRoom.RoomSummary> getRoomsForPlayer(String playerId) {
-        return rooms.values().stream()
+        return roomStore.findAll().stream()
                 .filter(room -> room.hasPlayer(playerId) || room.getSpectators().stream().anyMatch(p -> p.id().equals(playerId)))
                 .map(GameRoom.RoomSummary::from)
                 .collect(Collectors.toList());
     }
 
     public String issuePlayerToken(String roomId, String playerId) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
         synchronized (room) {
-            if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
             boolean member = room.hasPlayer(playerId)
                     || room.getSpectators().stream().anyMatch(p -> p.id().equals(playerId));
             if (!member) throw new IllegalArgumentException("Player not in room");
@@ -696,10 +709,10 @@ public class GameRoomService {
      * stay idempotent for create/join/spectate replays.
      */
     public String rotatePlayerToken(String roomId, String playerId) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
         synchronized (room) {
-            if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
             boolean member = room.hasPlayer(playerId)
                     || room.getSpectators().stream().anyMatch(p -> p.id().equals(playerId));
             if (!member) throw new IllegalArgumentException("Player not in room");
@@ -716,10 +729,10 @@ public class GameRoomService {
      * PHASE_CHANGED after releasing the room lock.
      */
     public RoomStateResponse rematch(String roomId, String playerId) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found: " + roomId));
         synchronized (room) {
-            if (!rooms.containsKey(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
+            if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
             if (!room.hasPlayer(playerId)) {
                 throw new SecurityException("Only players in the room can request a rematch");
             }
@@ -727,20 +740,15 @@ public class GameRoomService {
                 throw new IllegalStateException("Room is not in GAME_OVER phase");
             }
             room.resetForRematch();
-            Map<String, String> sessions = roomPlayerSessions.get(roomId);
-            if (sessions != null) {
-                sessions.clear();
-            } else {
-                roomPlayerSessions.put(roomId, new ConcurrentHashMap<>());
-            }
+            roomStore.save(room);
+            roomStore.clearRoomSessions(roomId);
         }
         publishRoomState(roomId, RoomEvent.PHASE_CHANGED);
         return getRoomState(roomId);
     }
 
     public void verifyPlayerToken(String roomId, String playerId, String providedToken) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
         String expected = playerTokenStore.get(roomId, playerId);
         if (expected == null
                 || providedToken == null
@@ -756,8 +764,7 @@ public class GameRoomService {
      * authenticated members while spectators remain party to updates.
      */
     public void verifyRoomMemberToken(String roomId, String providedToken) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found: " + roomId);
+        if (!roomStore.exists(roomId)) throw new ResourceNotFoundException("Room not found: " + roomId);
         if (providedToken == null || providedToken.isBlank()) {
             throw new SecurityException(PLAYER_TOKEN_FAILURE_MESSAGE);
         }
@@ -802,52 +809,51 @@ public class GameRoomService {
         Instant now = Instant.now();
         List<String> toRemove = new ArrayList<>();
 
-        for (Map.Entry<String, GameRoom> entry : rooms.entrySet()) {
-            GameRoom room = entry.getValue();
+        for (GameRoom room : roomStore.findAll()) {
             synchronized (room) {
                 if (isExpired(room, now)) {
-                    toRemove.add(entry.getKey());
+                    toRemove.add(room.getRoomId());
                 }
             }
         }
 
         for (String roomId : toRemove) {
-            GameRoom room = rooms.get(roomId);
+            GameRoom room = roomStore.findById(roomId).orElse(null);
             if (room != null) {
                 synchronized (room) {
                     if (isExpired(room, now)) {
-                        rooms.remove(roomId);
-                        roomPlayerSessions.remove(roomId);
+                        roomStore.deleteById(roomId);
                         playerTokenStore.removeRoom(roomId);
                     }
                 }
             }
         }
 
-        Set<String> validRoomIds = rooms.keySet();
-        playerToRoom.entrySet().removeIf(entry -> !validRoomIds.contains(entry.getValue()));
-        roomPlayerSessions.keySet().retainAll(validRoomIds);
+        if (roomStore instanceof InMemoryGameRoomStore inMem) {
+            inMem.retainValidMemberships();
+        }
+        Set<String> validRoomIds = roomStore.findAll().stream()
+                .map(GameRoom::getRoomId)
+                .collect(Collectors.toSet());
         playerTokenStore.retainRooms(validRoomIds);
     }
 
     public void finishRoom(String roomId) {
-        GameRoom room = rooms.get(roomId);
-        if (room != null) settleGame(room);
+        roomStore.findById(roomId).ifPresent(this::settleGame);
     }
 
     public void deleteRoom(String roomId, String requesterId) {
-        GameRoom room = rooms.get(roomId);
-        if (room == null) throw new ResourceNotFoundException("Room not found");
+        GameRoom room = roomStore.findById(roomId)
+                .orElseThrow(() -> new ResourceNotFoundException("Room not found"));
         if (!room.isOwner(requesterId)) throw new SecurityException("Only room owner can delete the room");
 
         synchronized (room) {
             // Only strip mappings that still point at THIS room — a member may have
             // migrated (or be a player) elsewhere; their live mapping must survive.
-            room.getPlayers().forEach(p -> playerToRoom.remove(p.id(), roomId));
-            room.getSpectators().forEach(p -> playerToRoom.remove(p.id(), roomId));
+            room.getPlayers().forEach(p -> roomStore.removePlayerFromRoom(p.id(), roomId));
+            room.getSpectators().forEach(p -> roomStore.removePlayerFromRoom(p.id(), roomId));
 
-            rooms.remove(roomId, room);
-            roomPlayerSessions.remove(roomId);
+            roomStore.deleteById(roomId);
             playerTokenStore.removeRoom(roomId);
         }
     }

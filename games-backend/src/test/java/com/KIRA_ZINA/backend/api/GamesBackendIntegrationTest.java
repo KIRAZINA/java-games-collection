@@ -853,23 +853,12 @@ class GamesBackendIntegrationTest {
         void cleanupGameRoomServiceState() throws Exception {
             // Use reflection to clear the internal maps of GameRoomService.
             // This prevents leftover state from polluting other tests.
-            Field roomsField = GameRoomService.class.getDeclaredField("rooms");
-            roomsField.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            Map<String, ?> rooms = (Map<String, ?>) roomsField.get(gameRoomService);
-            rooms.clear();
-
-            Field playerToRoomField = GameRoomService.class.getDeclaredField("playerToRoom");
-            playerToRoomField.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            Map<String, ?> playerToRoom = (Map<String, ?>) playerToRoomField.get(gameRoomService);
-            playerToRoom.clear();
-
-            Field roomPlayerSessionsField = GameRoomService.class.getDeclaredField("roomPlayerSessions");
-            roomPlayerSessionsField.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            Map<String, ?> roomPlayerSessions = (Map<String, ?>) roomPlayerSessionsField.get(gameRoomService);
-            roomPlayerSessions.clear();
+            Field roomStoreField = GameRoomService.class.getDeclaredField("roomStore");
+            roomStoreField.setAccessible(true);
+            Object roomStore = roomStoreField.get(gameRoomService);
+            if (roomStore instanceof com.KIRA_ZINA.backend.common.store.InMemoryGameRoomStore inMem) {
+                inMem.clear();
+            }
 
             Field playerTokensField = GameRoomService.class.getDeclaredField("playerTokenStore");
             playerTokensField.setAccessible(true);

@@ -14,20 +14,12 @@ public final class TestUtils {
     }
 
     public static void resetGameRooms(GameRoomService service) throws Exception {
-        java.lang.reflect.Field roomsField = GameRoomService.class.getDeclaredField("rooms");
-        roomsField.setAccessible(true);
-        java.util.Map<?, ?> rooms = (java.util.Map<?, ?>) roomsField.get(service);
-        rooms.clear();
-
-        java.lang.reflect.Field playerToRoomField = GameRoomService.class.getDeclaredField("playerToRoom");
-        playerToRoomField.setAccessible(true);
-        java.util.Map<?, ?> pt = (java.util.Map<?, ?>) playerToRoomField.get(service);
-        pt.clear();
-
-        java.lang.reflect.Field rpsField = GameRoomService.class.getDeclaredField("roomPlayerSessions");
-        rpsField.setAccessible(true);
-        java.util.Map<?, ?> rps = (java.util.Map<?, ?>) rpsField.get(service);
-        rps.clear();
+        java.lang.reflect.Field roomStoreField = GameRoomService.class.getDeclaredField("roomStore");
+        roomStoreField.setAccessible(true);
+        Object roomStore = roomStoreField.get(service);
+        if (roomStore instanceof com.KIRA_ZINA.backend.common.store.InMemoryGameRoomStore inMem) {
+            inMem.clear();
+        }
 
         java.lang.reflect.Field tokensField = GameRoomService.class.getDeclaredField("playerTokenStore");
         tokensField.setAccessible(true);

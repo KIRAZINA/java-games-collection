@@ -1,5 +1,6 @@
 package com.KIRA_ZINA.backend.common;
 
+import com.KIRA_ZINA.backend.common.store.GameRoomSnapshot;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.time.Instant;
@@ -24,16 +25,70 @@ public final class GameRoom {
     private volatile RoomPhase phase = RoomPhase.LOBBY;
     private volatile long readyCheckStartTime;
     private volatile long gameStartTime;
-    private Instant createdAt = Instant.now();
+    private final Instant createdAt;
     private volatile Instant lastActivity = Instant.now();
     private volatile String winnerId;
     private volatile int winnerScore;
 
     public GameRoom(String roomId, String roomName, GameSettings settings, String ownerId) {
+        this(roomId, roomName, settings, ownerId, Instant.now());
+    }
+
+    private GameRoom(String roomId, String roomName, GameSettings settings, String ownerId, Instant createdAt) {
         this.roomId = roomId;
         this.roomName = roomName;
         this.settings = settings;
         this.ownerId = ownerId;
+        this.createdAt = createdAt != null ? createdAt : Instant.now();
+    }
+
+    public synchronized GameRoomSnapshot toSnapshot() {
+        return new GameRoomSnapshot(
+                roomId,
+                roomName,
+                settings,
+                ownerId,
+                List.copyOf(players.values()),
+                List.copyOf(spectators.values()),
+                Set.copyOf(readyPlayers),
+                phase,
+                readyCheckStartTime,
+                gameStartTime,
+                createdAt,
+                lastActivity,
+                winnerId,
+                winnerScore
+        );
+    }
+
+    public static GameRoom fromSnapshot(GameRoomSnapshot snapshot) {
+        GameRoom room = new GameRoom(
+                snapshot.roomId(),
+                snapshot.roomName(),
+                snapshot.settings(),
+                snapshot.ownerId(),
+                snapshot.createdAt()
+        );
+        if (snapshot.players() != null) {
+            for (Player player : snapshot.players()) {
+                room.players.put(player.id(), player);
+            }
+        }
+        if (snapshot.spectators() != null) {
+            for (Player spectator : snapshot.spectators()) {
+                room.spectators.put(spectator.id(), spectator);
+            }
+        }
+        if (snapshot.readyPlayers() != null) {
+            room.readyPlayers.addAll(snapshot.readyPlayers());
+        }
+        room.phase = snapshot.phase() != null ? snapshot.phase() : RoomPhase.LOBBY;
+        room.readyCheckStartTime = snapshot.readyCheckStartTime();
+        room.gameStartTime = snapshot.gameStartTime();
+        room.lastActivity = snapshot.lastActivity() != null ? snapshot.lastActivity() : Instant.now();
+        room.winnerId = snapshot.winnerId();
+        room.winnerScore = snapshot.winnerScore();
+        return room;
     }
 
     public String getRoomId() { return roomId; }
