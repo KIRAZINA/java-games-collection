@@ -8,6 +8,9 @@ services:
     restart: always
     environment:
       - SPRING_PROFILES_ACTIVE=prod
+      # nginx sets X-Forwarded-For/X-Forwarded-Proto when proxying /api/, so
+      # trust the proxy hop for per-client rate limiting.
+      - GAMES_RATE_LIMIT_TRUST_XFF=true
     # Backend port is NOT exposed to the host for security.
     # It is accessed internally by nginx container.
 
