@@ -28,27 +28,33 @@ function stubQuickPlay() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  sessionStorage.removeItem('playerId');
 });
 
-describe('F1 - each App instance owns a distinct playerId', () => {
+describe('F1 - each browser session owns a distinct playerId', () => {
   let createRoom;
 
   beforeEach(() => {
+    sessionStorage.removeItem('playerId');
     createRoom = vi.spyOn(roomsApi, 'createRoom').mockRejectedValue(new Error('stopped after create'));
     stubQuickPlay();
   });
 
-  it('two mounted App instances produce different, non-trivial playerIds', async () => {
+  it('two independent browser sessions produce different, non-trivial playerIds', async () => {
     const user = userEvent.setup();
     const first = render(<App />);
-    const second = render(<App />);
 
     await user.click(within(first.container).getByRole('button', { name: /Blackjack \(Solo\)/ }));
-    await user.click(within(second.container).getByRole('button', { name: /Blackjack \(Solo\)/ }));
-
-    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(2));
-
+    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(1));
     const idA = createRoom.mock.calls[0][3];
+
+    // A separate tab has its own sessionStorage: simulate that by clearing the
+    // key before mounting the second App instance.
+    sessionStorage.removeItem('playerId');
+    const second = render(<App />);
+
+    await user.click(within(second.container).getByRole('button', { name: /Blackjack \(Solo\)/ }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(2));
     const idB = createRoom.mock.calls[1][3];
 
     expect(idA, 'first instance playerId').toBeTruthy();
@@ -60,6 +66,75 @@ describe('F1 - each App instance owns a distinct playerId', () => {
     expect(idA, 'the two instances must not share one identity').not.toBe(idB);
     expect(idA).not.toBe('p');
     expect(idB).not.toBe('p');
+  });
+});
+
+describe('Step 1.3 - playerId persists across page refreshes', () => {
+  let createRoom;
+
+  beforeEach(() => {
+    sessionStorage.removeItem('playerId');
+    createRoom = vi.spyOn(roomsApi, 'createRoom').mockRejectedValue(new Error('stopped after create'));
+    stubQuickPlay();
+  });
+
+  it('generates a new playerId when storage is empty and writes it to sessionStorage', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Blackjack \(Solo\)/ }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(1));
+
+    const stored = sessionStorage.getItem('playerId');
+    expect(stored).toMatch(/^player-/);
+    expect(createRoom.mock.calls[0][3]).toBe(stored);
+  });
+
+  it('reuses the persisted sessionStorage.playerId after remounting App', async () => {
+    const user = userEvent.setup();
+    const first = render(<App />);
+
+    await user.click(within(first.container).getByRole('button', { name: /Blackjack \(Solo\)/ }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(1));
+    const firstId = createRoom.mock.calls[0][3];
+    expect(sessionStorage.getItem('playerId')).toBe(firstId);
+
+    first.unmount();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Blackjack \(Solo\)/ }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(2));
+
+    expect(createRoom.mock.calls[1][3]).toBe(firstId);
+    expect(sessionStorage.getItem('playerId')).toBe(firstId);
+  });
+
+  it('prefers an existing sessionStorage.playerId on mount', async () => {
+    sessionStorage.setItem('playerId', 'player-existing-tab');
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Blackjack \(Solo\)/ }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(1));
+
+    expect(createRoom.mock.calls[0][3]).toBe('player-existing-tab');
+    expect(sessionStorage.getItem('playerId')).toBe('player-existing-tab');
+  });
+
+  it('falls back to an in-memory playerId when sessionStorage throws', async () => {
+    vi.spyOn(window.Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage denied');
+    });
+    vi.spyOn(window.Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage denied');
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Blackjack \(Solo\)/ }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledTimes(1));
+
+    expect(createRoom.mock.calls[0][3]).toMatch(/^player-/);
   });
 });
 

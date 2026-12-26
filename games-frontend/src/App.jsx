@@ -20,6 +20,27 @@ const DEFAULT_SETTINGS = {
   '2048': { settings: {}, maxPlayers: 2 },
 };
 
+const PLAYER_ID_STORAGE_KEY = 'playerId';
+
+function generatePlayerId() {
+  return `player-${
+    globalThis.crypto?.randomUUID?.() ??
+    `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  }`;
+}
+
+function resolvePlayerId() {
+  const generated = generatePlayerId();
+  try {
+    const existing = sessionStorage.getItem(PLAYER_ID_STORAGE_KEY);
+    if (existing) return existing;
+    sessionStorage.setItem(PLAYER_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return generated;
+  }
+}
+
 function App() {
   const [page, setPage] = useState('welcome');
   const [activeGame, setActiveGame] = useState(null);
@@ -31,13 +52,10 @@ function App() {
   // join/create evicted the first player and deleted their room. The lazy
   // useState initializer is StrictMode-safe; randomUUID() is [SecureContext]-
   // only, so plain-HTTP deployments (nginx listens on :80) keep the fallback.
-  const [playerId] = useState(
-    () =>
-      `player-${
-        globalThis.crypto?.randomUUID?.() ??
-        `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-      }`
-  );
+  // Step 1.3: persist per-tab identity in sessionStorage so an F5 refresh
+  // reuses the same membership; fall back to an in-memory ID if storage is
+  // unavailable/restricted.
+  const [playerId] = useState(resolvePlayerId);
   const [playerName, setPlayerName] = useState('');
   const [lobbyNotice, setLobbyNotice] = useState('');
   // Step 6g E: quick-play in-flight flag. Owned here (not in RoomLobby) because
